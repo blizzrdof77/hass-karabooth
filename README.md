@@ -96,18 +96,20 @@ In KaraBooth, open **Live Queue → LAN Singer Screens**, then start **Singer-Sc
 
 ## Install and pair in Home Assistant
 
-### Manual install from the private repository
+<!-- ha-marketplace:exclude-start -->
+### Install from Home Assistant Marketplace
 
-1. Sign in to GitHub with repository access and download or clone this repository.
+Open the [KaraBooth listing on your Home Assistant instance](https://my.home-assistant.io/redirect/marketplace_repository/?owner=blizzrdof77&repository=hass-karabooth&category=integration), or open **Settings → Marketplace → Add from link** and enter `https://github.com/blizzrdof77/hass-karabooth`. Connect GitHub when prompted. Select **KaraBooth**, choose **Install**, and follow the setup flow. [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+
+### Manual install
+
+1. Download or clone this repository.
 2. Copy `custom_components/karabooth/` into your Home Assistant configuration directory as `custom_components/karabooth/`. Keep the host bridge on the KaraBooth computer.
 3. Restart Home Assistant.
 4. Open **Settings → Devices & services → Add integration → KaraBooth**, select your connection method, and enter the details above.
+<!-- ha-marketplace:exclude-end -->
 
 Use **Reconfigure** on a KaraBooth integration entry to change connection methods while keeping the same bridge device ID and entities.
-
-### Marketplace install for a public release
-
-Once the repository is public, an administrator can use **Settings → Marketplace → Add from link** with `https://github.com/blizzrdof77/hass-karabooth`. Connect GitHub when prompted, select the integration, and choose **Install** to open its setup flow. Home Assistant's Marketplace replaces the separately installed HACS store starting in 2026.11. [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/)
 
 ## Device and dashboard entities
 
