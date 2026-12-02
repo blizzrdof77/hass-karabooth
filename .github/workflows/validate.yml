@@ -18,9 +18,18 @@ jobs:
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
           python-version: "3.14"
-      - run: |
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Prepare an isolated Mosquitto executable
+        run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mosquitto
+          # The Ubuntu service profile only permits the packaged daemon to read
+          # its system configuration. Use a disposable copy for pytest's files.
+          fixture_bin="$RUNNER_TEMP/karabooth-broker-bin"
+          mkdir -p "$fixture_bin"
+          install -m 755 /usr/sbin/mosquitto "$fixture_bin/mosquitto"
+          echo "$fixture_bin" >> "$GITHUB_PATH"
       - run: python -m pip install --group test
       - run: python -m pytest
 
