@@ -26,6 +26,7 @@ from custom_components.karabooth.const import (
     CONF_ENDPOINT,
     CONF_QR_DESTINATION,
     CONF_ROOM_CODE,
+    CONF_SHOW_MEDIA_DETAILS,
     CONF_TOKEN,
     DOMAIN,
 )
@@ -106,6 +107,7 @@ async def test_device_and_sensor_values(hass: HomeAssistant, setup_booth) -> Non
         ("sensor", "queued_requests", "3"),
         ("sensor", "pending_requests", "1"),
         ("sensor", "playback_state", "paused"),
+        ("media_player", "playback", "paused"),
         ("switch", "live_queue", STATE_OFF),
         ("camera", "live_queue_qr", STATE_UNAVAILABLE),
         ("camera", "singer_screen", STATE_UNAVAILABLE),
@@ -130,6 +132,72 @@ async def test_device_and_sensor_values(hass: HomeAssistant, setup_booth) -> Non
     assert _state(hass, _entity_id(hass, "switch", "live_queue")) == STATE_UNAVAILABLE
     assert _state(hass, _entity_id(hass, "sensor", "queued_requests")) == STATE_UNKNOWN
     assert _state(hass, _entity_id(hass, "text", "room_code")) == ""
+
+
+async def test_media_player_reflects_playback_without_controls(
+    hass: HomeAssistant, setup_booth
+) -> None:
+    """Show playback states without publishing track details by default."""
+    client, entry, status = setup_booth
+    entity_id = _entity_id(hass, "media_player", "playback")
+    assert _state(hass, entity_id) == "paused"
+    assert status.playback is not None
+
+    for playback_state in ("playing", "idle"):
+        client.async_get_status.return_value = replace(
+            status, playback=replace(status.playback, status=playback_state)
+        )
+        await entry.runtime_data.async_refresh()
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == playback_state
+        assert state.attributes["supported_features"] == 0
+        assert "media_title" not in state.attributes
+        assert "media_artist" not in state.attributes
+        assert "singer" not in state.attributes
+
+    client.async_get_status.return_value = replace(status, playback=None)
+    await entry.runtime_data.async_refresh()
+    assert _state(hass, entity_id) == STATE_UNAVAILABLE
+
+
+async def test_media_player_details_are_opt_in(
+    hass: HomeAssistant, setup_booth
+) -> None:
+    """Apply the HA option immediately and publish only track title and artist."""
+    client, entry, status = setup_booth
+    entity_id = _entity_id(hass, "media_player", "playback")
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_SHOW_MEDIA_DETAILS: True}
+    )
+    await hass.async_block_till_done()
+
+    playing = hass.states.get(entity_id)
+    assert playing is not None
+    assert playing.attributes["media_title"] == "Night Drive"
+    assert playing.attributes["media_artist"] == "Test Artist"
+    assert "singer" not in playing.attributes
+
+    assert status.playback is not None
+    client.async_get_status.return_value = replace(
+        status, playback=replace(status.playback, status="idle")
+    )
+    await entry.runtime_data.async_refresh()
+    idle = hass.states.get(entity_id)
+    assert idle is not None
+    assert "media_title" not in idle.attributes
+    assert "media_artist" not in idle.attributes
+
+    client.async_get_status.return_value = status
+    await entry.runtime_data.async_refresh()
+    hass.config_entries.async_update_entry(
+        entry, options={CONF_SHOW_MEDIA_DETAILS: False}
+    )
+    await hass.async_block_till_done()
+    paused = hass.states.get(entity_id)
+    assert paused is not None
+    assert "media_title" not in paused.attributes
+    assert "media_artist" not in paused.attributes
 
 
 async def test_live_queue_uses_explicit_actions(

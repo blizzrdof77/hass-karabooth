@@ -7,10 +7,12 @@ license = "MPL-2.0"
 
 [dependency-groups]
 test = [
+    "aiohasupervisor==0.8.1",
     # Camera platform imports the stream component. Match Core's test-time dependencies.
     "av==19.0.0",
     "homeassistant==2026.11.3",
     "numpy==2.3.2",
+    "paho-mqtt==2.1.0",
     "pypng==0.20220715.0",
     "pytest-homeassistant==2026.11.3",
     "PyTurboJPEG==1.8.3",

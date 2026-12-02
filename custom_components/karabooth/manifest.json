@@ -1,6 +1,7 @@
 {
   "domain": "karabooth",
   "name": "KaraBooth",
+  "after_dependencies": ["mqtt"],
   "categories": ["media_entertainment"],
   "codeowners": ["@blizzrdof77"],
   "config_flow": true,

@@ -2,6 +2,13 @@
   "config": {
     "step": {
       "user": {
+        "title": "Choose how to connect to KaraBooth",
+        "menu_options": {
+          "https": "HTTPS or local tunnel",
+          "mqtt": "MQTT"
+        }
+      },
+      "https": {
         "title": "Connect to KaraBooth",
         "description": "Enter the URL and token from the KaraBooth bridge. Use a trusted HTTPS bridge URL or an HTTP URL on 127.0.0.1 with an explicit port.",
         "data": {
@@ -18,10 +25,18 @@
       },
       "reconfigure": {
         "title": "Update the KaraBooth connection",
-        "description": "Enter the new URL and token for the same KaraBooth bridge.",
+        "menu_options": {
+          "https": "HTTPS or local tunnel",
+          "mqtt": "MQTT"
+        }
+      },
+      "mqtt": {
+        "title": "Connect to KaraBooth over MQTT",
+        "description": "Select the bridge by its device ID. To also display the Singer Screen, enter the optional URL and token for the same bridge.",
         "data": {
-          "endpoint": "Bridge URL",
-          "token": "Bridge token"
+          "device_id": "Bridge device ID",
+          "endpoint": "Singer Screen bridge URL (optional)",
+          "token": "Singer Screen bridge token (optional)"
         }
       }
     },
@@ -30,13 +45,28 @@
       "invalid_auth": "The bridge rejected this token.",
       "invalid_endpoint": "Enter an HTTPS origin or http://127.0.0.1 with a port. Leave out the path, username, and query.",
       "invalid_response": "The bridge returned an unsupported or invalid response.",
-      "invalid_token": "Enter the URL-safe bearer token from the bridge."
+      "invalid_token": "Enter the URL-safe bearer token from the bridge.",
+      "invalid_device_id": "Enter the bridge device ID as shown by the KaraBooth bridge.",
+      "mqtt_not_configured": "Set up Home Assistant's MQTT integration before pairing the bridge.",
+      "mqtt_cannot_connect": "No fresh KaraBooth status was available on MQTT or the optional Singer Screen endpoint could not connect.",
+      "camera_wrong_device": "The Singer Screen endpoint did not identify the same KaraBooth bridge."
     },
     "abort": {
       "already_configured": "This KaraBooth bridge is already configured.",
       "reauth_successful": "KaraBooth reconnected.",
       "reconfigure_successful": "The KaraBooth connection was updated.",
       "wrong_device": "This connection points to a different KaraBooth bridge. Add it as a new device."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Playback details",
+        "description": "Home Assistant dashboards and automations can use the song title and artist when this is enabled.",
+        "data": {
+          "show_media_details": "Show song title and artist on the media player"
+        }
+      }
     }
   },
   "entity": {
@@ -52,6 +82,9 @@
     "camera": {
       "live_queue_qr": {"name": "Live Queue QR code"},
       "singer_screen": {"name": "Singer screen"}
+    },
+    "media_player": {
+      "playback": {"name": "Playback"}
     },
     "sensor": {
       "application_version": {"name": "Application version"},
@@ -89,6 +122,7 @@
     "invalid_token": {"message": "The KaraBooth bridge rejected its token."},
     "update_failed": {"message": "Could not refresh the KaraBooth bridge."},
     "bridge_identity_changed": {"message": "The bridge identity changed. Check the URL or restore the bridge's previous device ID."},
+    "mqtt_not_configured": {"message": "The Home Assistant MQTT integration is not ready."},
     "invalid_room_code": {"message": "Use 3–48 lowercase letters, numbers, or hyphens, beginning and ending with a letter or number. Reserved names are unavailable."},
     "invalid_qr_destination": {"message": "Enter a valid HTTPS URL or clear the override."},
     "room_action_failed": {"message": "KaraBooth could not complete the Live Queue action. Check that the host is running and try again."},

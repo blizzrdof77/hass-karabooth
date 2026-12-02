@@ -9,6 +9,7 @@ htmlcov/
 # Pairing tokens, local Home Assistant state, and TLS keys.
 ha-bridge.json
 karabooth-bridge.json
+karabooth-mqtt-password
 *.key
 *.pem
 .env

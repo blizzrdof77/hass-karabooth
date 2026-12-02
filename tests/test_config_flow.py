@@ -19,7 +19,15 @@ from custom_components.karabooth.api import (
     normalize_endpoint,
     parse_status,
 )
-from custom_components.karabooth.const import CONF_ENDPOINT, CONF_TOKEN, DOMAIN
+from custom_components.karabooth.const import (
+    CONF_DEVICE_ID,
+    CONF_ENDPOINT,
+    CONF_SHOW_MEDIA_DETAILS,
+    CONF_TOKEN,
+    CONF_TRANSPORT,
+    DOMAIN,
+    TRANSPORT_MQTT,
+)
 
 DEVICE = "0df0bafc-92ee-4f54-82ed-cdb628370bbd"
 SECOND_DEVICE = "859911ee-0163-410d-925a-b65c2e48f572"
@@ -49,6 +57,10 @@ async def test_pair_offline_bridge_after_auth_failure(
     """The password can be corrected and an offline desktop does not block pairing."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "https"}
     )
     assert result["type"] is FlowResultType.FORM
     assert (
@@ -123,6 +135,11 @@ async def test_reconnect_preserves_the_device_and_local_options(
         context={"source": source, "entry_id": entry.entry_id},
         data=entry.data if source == config_entries.SOURCE_REAUTH else None,
     )
+    if source == config_entries.SOURCE_RECONFIGURE:
+        assert result["type"] is FlowResultType.MENU
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"next_step_id": "https"}
+        )
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], updates)
     await hass.async_block_till_done()
@@ -155,12 +172,100 @@ async def test_reconfigure_refuses_different_bridge(
         },
     )
     result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "https"}
+    )
+    result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
         {CONF_ENDPOINT: "https://other.example", CONF_TOKEN: REPLACEMENT_TOKEN},
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "wrong_device"
     assert entry.data[CONF_TOKEN] == INITIAL_TOKEN
+
+
+async def test_mqtt_pairing_requires_a_configured_broker(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """Guide users to Home Assistant's broker configuration."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "mqtt"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: DEVICE}
+    )
+    assert result["errors"] == {"base": "mqtt_not_configured"}
+
+
+async def test_switch_transport_keeps_the_same_device(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    get_status: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured HTTPS bridge can switch to MQTT with the same UUID."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ENDPOINT: ENDPOINT, CONF_TOKEN: INITIAL_TOKEN},
+        options={"room_code": "favorite-room"},
+        unique_id=DEVICE,
+    )
+    entry.add_to_hass(hass)
+    MockConfigEntry(domain="mqtt").add_to_hass(hass)
+    validate = AsyncMock()
+    monkeypatch.setattr(
+        "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_validate_mqtt",
+        validate,
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={
+            "source": config_entries.SOURCE_RECONFIGURE,
+            "entry_id": entry.entry_id,
+        },
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "mqtt"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_DEVICE_ID: DEVICE}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    validate.assert_awaited_once_with(DEVICE, "", "")
+    assert dict(entry.data) == {CONF_TRANSPORT: TRANSPORT_MQTT}
+    assert dict(entry.options) == {"room_code": "favorite-room"}
+    assert entry.unique_id == DEVICE
+
+
+async def test_media_privacy_option_preserves_qr_and_room_choices(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """Privacy consent remains a separate, deliberate HA setting."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_ENDPOINT: ENDPOINT, CONF_TOKEN: INITIAL_TOKEN},
+        options={
+            "room_code": "favorite-room",
+            "qr_destination": "https://example.com/",
+        },
+        unique_id=DEVICE,
+    )
+    entry.add_to_hass(hass)
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    assert form["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"], {CONF_SHOW_MEDIA_DETAILS: True}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert dict(entry.options) == {
+        "room_code": "favorite-room",
+        "qr_destination": "https://example.com/",
+        CONF_SHOW_MEDIA_DETAILS: True,
+    }
 
 
 @pytest.mark.parametrize(

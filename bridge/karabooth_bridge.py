@@ -4,6 +4,7 @@
 import argparse
 import base64
 import csv
+import getpass
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from hmac import compare_digest
 from http import HTTPStatus
@@ -23,6 +25,11 @@ from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
+
+if __package__:
+    from .karabooth_errors import HostError
+else:
+    from karabooth_errors import HostError
 
 VERSION = 1
 PORT = 48320
@@ -54,14 +61,6 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 LAN_NETWORKS = tuple(
     IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
-
-
-class HostError(Exception):
-    """A safe, non-credentialed local CLI failure."""
-
-    def __init__(self, code: str) -> None:
-        super().__init__(code)
-        self.code = code
 
 
 @dataclass(frozen=True)
@@ -129,8 +128,13 @@ def _file_info(path: Path) -> os.stat_result:
 
 def init_pairing(path: Path) -> Pairing:
     """Create a separate bridge credential and never overwrite a prior pairing."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     pairing = Pairing(str(uuid4()), secrets.token_urlsafe(32))
+    _write_private(path, json.dumps(vars(pairing)).encode("ascii") + b"\n")
+    return pairing
+
+
+def _write_private(path: Path, content: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with _new_config(path) as out:
         created = os.fstat(out.fileno())
         try:
@@ -145,7 +149,7 @@ def init_pairing(path: Path) -> Pairing:
                     "*S-1-5-18:(F)",
                 )
                 _windows_private(path, sid)
-            out.write(json.dumps(vars(pairing)).encode("ascii") + b"\n")
+            out.write(content)
         except ValueError, OSError, subprocess.SubprocessError:
             out.close()
             try:
@@ -155,7 +159,6 @@ def init_pairing(path: Path) -> Pairing:
             except OSError:
                 pass
             raise
-    return pairing
 
 
 def _new_config(path: Path):
@@ -165,7 +168,7 @@ def _new_config(path: Path):
     return os.fdopen(fd, "wb")
 
 
-def load_pairing(path: Path) -> Pairing:
+def _read_private(path: Path) -> bytes:
     before = _file_info(path)
     if os.name == "nt":
         _windows_private(path, _windows_sid())
@@ -176,7 +179,11 @@ def load_pairing(path: Path) -> Pairing:
         raw = file.read(1025)
     if len(raw) > 1024:
         raise ValueError("Invalid bridge configuration.")
-    value = json.loads(raw)
+    return raw
+
+
+def load_pairing(path: Path) -> Pairing:
+    value = json.loads(_read_private(path))
     if type(value) is not dict or set(value) != {"device_id", "token"}:
         raise ValueError("Invalid bridge configuration.")
     device_id, token = value["device_id"], value["token"]
@@ -459,6 +466,17 @@ class Bridge:
                     raise
         return state
 
+    def apply_room_request(self, body: object) -> None:
+        if type(body) is not dict or body.get("action") not in ("start", "stop"):
+            raise HostError("invalid-request")
+        if set(body) != {"action"} and not (
+            set(body) == {"action", "slug"}
+            and body["action"] == "start"
+            and valid_slug(body["slug"])
+        ):
+            raise HostError("invalid-request")
+        self.set_room(body["action"], body.get("slug"))
+
     def set_room(self, action: str, slug: str | None) -> None:
         if not self.room_lock.acquire(blocking=False):
             raise HostError("busy")
@@ -591,19 +609,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             ):
                 raise ValueError
             body = json.loads(self.rfile.read(int(lengths[0])))
-            if type(body) is not dict or body.get("action") not in ("start", "stop"):
-                raise ValueError
-            if set(body) != {"action"} and not (
-                set(body) == {"action", "slug"}
-                and body["action"] == "start"
-                and valid_slug(body["slug"])
-            ):
-                raise ValueError
         except ValueError, UnicodeError, OSError:
             self.reply(HTTPStatus.BAD_REQUEST, {"error": "invalid-request"})
             return
         try:
-            self.server.bridge.set_room(body["action"], body.get("slug"))
+            self.server.bridge.apply_room_request(body)
         except HostError as error:
             status = {
                 "busy": HTTPStatus.CONFLICT,
@@ -614,10 +624,74 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.OK, {"accepted": True})
 
 
+def _checked_password(password: str) -> str:
+    if (
+        not password
+        or len(password.encode("utf-8")) > 1024
+        or any(mark in password for mark in "\r\n\0")
+    ):
+        raise ValueError("Enter a single, nonempty MQTT password.")
+    return password
+
+
+def _mqtt_context(args, bridge: Bridge, parser: argparse.ArgumentParser):
+    if not args.mqtt_broker:
+        if any(
+            (
+                args.mqtt_port,
+                args.mqtt_user,
+                args.mqtt_ca,
+                args.mqtt_password_file,
+                args.mqtt_plain,
+                args.mqtt_share_playback_details,
+            )
+        ):
+            parser.error("Provide --mqtt-broker to enable MQTT.")
+        return nullcontext()
+    port = 8883 if args.mqtt_port is None else args.mqtt_port
+    if not 1 <= port <= 65535 or not args.mqtt_user:
+        parser.error("MQTT requires --mqtt-user and a valid broker port.")
+    if args.mqtt_plain and (args.mqtt_broker != "127.0.0.1" or args.mqtt_ca):
+        parser.error(
+            "Plaintext MQTT is only available on literal 127.0.0.1 without a TLS CA."
+        )
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", args.mqtt_broker):
+        parser.error(
+            "Enter the broker hostname or IPv4 address without a URL scheme or port."
+        )
+    try:
+        if __package__:
+            from .karabooth_mqtt import MQTTBridge
+        else:
+            from karabooth_mqtt import MQTTBridge
+    except ImportError:
+        parser.error("Install paho-mqtt with bridge/requirements-mqtt.txt.")
+    password = (
+        _read_private(args.mqtt_password_file.expanduser().absolute()).decode("utf-8")
+        if args.mqtt_password_file
+        else getpass.getpass("MQTT bridge password: ")
+    )
+    return MQTTBridge(
+        bridge,
+        bridge.pairing.device_id,
+        host=args.mqtt_broker,
+        port=port,
+        username=args.mqtt_user,
+        password=_checked_password(password),
+        ca_file=args.mqtt_ca,
+        plain=args.mqtt_plain,
+        share_playback_details=args.mqtt_share_playback_details,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     steps = parser.add_subparsers(dest="command", required=True)
     init = steps.add_parser("init", help="create a private pairing configuration")
+    mqtt_password = steps.add_parser(
+        "mqtt-password", help="store a private MQTT broker password"
+    )
+    mqtt_password.add_argument("--file", type=Path, required=True)
     serve = steps.add_parser(
         "serve", help="run the paired bridge as the KaraBooth desktop user"
     )
@@ -632,6 +706,31 @@ def main() -> None:
     serve.add_argument("--certfile", type=Path)
     serve.add_argument("--keyfile", type=Path)
     serve.add_argument(
+        "--mqtt-broker", help="MQTT 5 broker hostname; enable publish and control"
+    )
+    serve.add_argument("--mqtt-port", type=int, help="MQTT port, default 8883")
+    serve.add_argument(
+        "--mqtt-user", help="dedicated broker account for this KaraBooth device"
+    )
+    serve.add_argument(
+        "--mqtt-ca",
+        type=Path,
+        help="custom trusted certificate authority for the broker",
+    )
+    serve.add_argument(
+        "--mqtt-password-file", type=Path, help="owner-only file from mqtt-password"
+    )
+    serve.add_argument(
+        "--mqtt-plain",
+        action="store_true",
+        help="allow plaintext MQTT only on literal loopback",
+    )
+    serve.add_argument(
+        "--mqtt-share-playback-details",
+        action="store_true",
+        help="include title, artist and singer in retained MQTT status",
+    )
+    serve.add_argument(
         "--screen-url",
         type=screen_target,
         help="optional LAN Singer Screen /stream URL",
@@ -639,9 +738,16 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
+        if args.command == "mqtt-password":
+            path = args.file.expanduser().absolute()
+            password = _checked_password(getpass.getpass("MQTT bridge password: "))
+            _write_private(path, password.encode("utf-8"))
+            print("Saved the MQTT password to its private file.")
+            return
         config = args.config.expanduser().absolute()
         if args.command == "init":
             pairing = init_pairing(config)
+            print(f"Bridge device ID: {pairing.device_id}")
             print(f"Bridge token (enter once in Home Assistant): {pairing.token}")
             return
         address = IPv4Address(args.listen)
@@ -692,13 +798,15 @@ def main() -> None:
                 f"KaraBooth bridge listening on {scheme}://{address}:{args.port}",
                 flush=True,
             )
-            server.serve_forever()
+            print(f"Bridge device ID: {bridge.pairing.device_id}", flush=True)
+            with _mqtt_context(args, bridge, parser):
+                server.serve_forever()
     except FileExistsError:
         parser.exit(
             1,
             "Bridge configuration already exists. Use that file or select a new path.\n",
         )
-    except OSError, ValueError, subprocess.SubprocessError:
+    except OSError, ValueError, EOFError, subprocess.SubprocessError:
         parser.exit(
             1,
             "Could not initialize or run the bridge. Check private configuration permissions, CLI, TLS files and port.\n",

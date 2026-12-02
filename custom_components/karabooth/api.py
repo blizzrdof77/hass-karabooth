@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import Literal, Protocol, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -110,6 +110,19 @@ class KaraBoothStatus:
     screen_configured: bool
 
 
+class KaraBoothTransport(Protocol):
+    """A data source and explicit Live Queue control for the coordinator."""
+
+    async def async_get_status(self) -> KaraBoothStatus:
+        """Return the current bridge snapshot."""
+
+    async def async_set_room(self, action: RoomAction, slug: str | None = None) -> None:
+        """Request Live Queue start or stop."""
+
+    async def async_get_screen(self) -> bytes | None:
+        """Return a Singer Screen image when set up."""
+
+
 def normalize_endpoint(value: str) -> str:
     """Accept a verified-HTTPS origin or literal HTTP loopback with a port."""
     if (
@@ -154,6 +167,17 @@ def valid_token(value: str) -> bool:
 def valid_room_code(value: str) -> bool:
     """Apply the released KaraBooth public room code rules."""
     return _ROOM_CODE.fullmatch(value) is not None and value not in _RESERVED_ROOM_CODES
+
+
+def valid_bridge_id(value: object) -> bool:
+    """Require the canonical UUID v4 that also scopes the broker topics."""
+    if not isinstance(value, str):
+        return False
+    try:
+        uid = UUID(value)
+    except ValueError:
+        return False
+    return uid.version == 4 and str(uid) == value
 
 
 def _object(value: object, *fields: str) -> dict[str, object]:
@@ -215,13 +239,7 @@ def parse_status(value: object) -> KaraBoothStatus:
     if type(status.get("api_version")) is not int or status["api_version"] != 1:
         raise KaraBoothProtocolError("Unsupported bridge API version")
     device_id = status.get("device_id")
-    if not isinstance(device_id, str):
-        raise KaraBoothProtocolError("The bridge device ID is missing")
-    try:
-        device_uuid = UUID(device_id)
-    except ValueError:
-        raise KaraBoothProtocolError("Invalid bridge device ID") from None
-    if device_uuid.version != 4 or str(device_uuid) != device_id:
+    if not isinstance(device_id, str) or not valid_bridge_id(device_id):
         raise KaraBoothProtocolError("Invalid bridge device ID")
 
     host_online = _boolean(status.get("host_online"))

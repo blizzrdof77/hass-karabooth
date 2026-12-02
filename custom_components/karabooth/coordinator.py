@@ -2,13 +2,14 @@
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import KaraBoothAuthError, KaraBoothClient, KaraBoothError, KaraBoothStatus
+from .api import KaraBoothAuthError, KaraBoothError, KaraBoothStatus, KaraBoothTransport
 from .const import DOMAIN, NAME, UPDATE_INTERVAL
 
 if TYPE_CHECKING:
@@ -18,12 +19,16 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class KaraBoothCoordinator(DataUpdateCoordinator[KaraBoothStatus]):
-    """Poll once for all entities and check the paired bridge identity."""
+    """Share validated transport updates across all entities."""
 
     config_entry: KaraBoothConfigEntry
 
     def __init__(
-        self, hass: HomeAssistant, entry: KaraBoothConfigEntry, client: KaraBoothClient
+        self,
+        hass: HomeAssistant,
+        entry: KaraBoothConfigEntry,
+        client: KaraBoothTransport,
+        request_status: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Create a coordinator bound to this config entry."""
         super().__init__(
@@ -31,14 +36,17 @@ class KaraBoothCoordinator(DataUpdateCoordinator[KaraBoothStatus]):
             _LOGGER,
             config_entry=entry,
             name=NAME,
-            update_interval=UPDATE_INTERVAL,
+            update_interval=UPDATE_INTERVAL if request_status is None else None,
             always_update=False,
         )
         self.client = client
+        self._request_status = request_status
         self.room_action_lock = asyncio.Lock()
 
     async def _async_update_data(self) -> KaraBoothStatus:
         try:
+            if self._request_status is not None:
+                await self._request_status()
             status = await self.client.async_get_status()
         except KaraBoothAuthError:
             raise ConfigEntryAuthFailed(

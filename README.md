@@ -1,6 +1,6 @@
 # KaraBooth for Home Assistant
 
-KaraBooth appears in **Settings → Devices & services** as its own integration, with one device for each paired KaraBooth host. Use the device to monitor the show, control Live Queue, and put the room QR code and singer screen on a dashboard.
+KaraBooth appears in **Settings → Devices & services** as its own integration, with one device for each paired KaraBooth host. Connect over MQTT or authenticated HTTP to monitor playback, control Live Queue, and put the room QR code and singer screen on a dashboard.
 
 ## Requirements
 
@@ -10,14 +10,13 @@ KaraBooth appears in **Settings → Devices & services** as its own integration,
 
 ## Run the bridge on the KaraBooth computer
 
-From this repository, create a pairing configuration and start the bridge. Use an owner-controlled directory for that file.
+From this repository, create a pairing configuration in an owner-controlled directory on the KaraBooth computer.
 
 On Linux or macOS:
 
 ```sh
 mkdir -p "$HOME/.config/karabooth"
 python3 bridge/karabooth_bridge.py init --config "$HOME/.config/karabooth/ha-bridge.json"
-python3 bridge/karabooth_bridge.py serve --config "$HOME/.config/karabooth/ha-bridge.json"
 ```
 
 On Windows in PowerShell:
@@ -27,14 +26,46 @@ $bridgeFolder = Join-Path $env:LOCALAPPDATA 'KaraBooth-HA'
 New-Item -ItemType Directory -Path $bridgeFolder -Force | Out-Null
 $bridgeConfig = Join-Path $bridgeFolder 'ha-bridge.json'
 py -3.14 bridge/karabooth_bridge.py init --config $bridgeConfig
-py -3.14 bridge/karabooth_bridge.py serve --config $bridgeConfig
 ```
 
-Keep this process running while Home Assistant uses KaraBooth. If `karabooth-cli` is missing from PATH, add `--cli /path/to/karabooth-cli` to the serve command. On Windows, use the path to the installed `karabooth-cli.exe`. Use `--profile-dir /path/to/profile` for a separately launched KaraBooth profile.
+Keep the `serve` command for your chosen connection running while Home Assistant uses KaraBooth. If `karabooth-cli` is missing from PATH, add `--cli /path/to/karabooth-cli` to the serve command. On Windows, use the path to the installed `karabooth-cli.exe`. Use `--profile-dir /path/to/profile` for a separately launched KaraBooth profile.
 
-The `init` command displays the bridge token to enter in Home Assistant. The pairing file holds that token and the device ID. Keep this file between restarts to preserve your Home Assistant entities, and keep its contents out of source control, shared logs, and dashboards. KaraBooth's own rotating CLI credentials stay on the desktop host.
+The `init` command displays the bridge token used for HTTP pairing. The pairing file holds that token and the device ID used for either connection. Keep this file between restarts to preserve your Home Assistant entities, and keep its contents out of source control, shared logs, and dashboards. KaraBooth's own rotating CLI credentials stay on the desktop host.
 
-### Connect from Home Assistant
+### Connect over MQTT
+
+1. Set up Home Assistant's built-in **MQTT** integration and connect it to your MQTT 5 broker. Give the KaraBooth bridge its own broker username and enforce the topic permissions below. [Home Assistant MQTT setup](https://www.home-assistant.io/integrations/mqtt/)
+2. On the KaraBooth computer, install the optional MQTT package in the Python environment that runs the bridge, then start it. Replace the config path with the file created above and use the broker hostname on its TLS certificate.
+
+   ```sh
+   python -m pip install -r bridge/requirements-mqtt.txt
+   python bridge/karabooth_bridge.py serve --config /path/to/ha-bridge.json --mqtt-broker mqtt.example.net --mqtt-user karabooth_bridge
+   ```
+
+   On Windows, use `py -3.14` in place of `python` to match the bridge commands above.
+
+3. Enter the broker password when the bridge prompts. The default port is 8883. Use `--mqtt-port` for another port and `--mqtt-ca` with a trusted CA file for a private certificate authority. To run unattended, use `python bridge/karabooth_bridge.py mqtt-password --file /private/karabooth-mqtt-password` to create a protected password file, then add `--mqtt-password-file /private/karabooth-mqtt-password` to `serve`.
+4. In **Add integration → KaraBooth**, select **MQTT** and enter the **Bridge device ID** from the bridge output. The bridge needs to be online to finish setup. For the optional Singer Screen camera, also enter its authenticated **Bridge URL** and **Bridge token** together.
+
+MQTT state and availability are retained. State refresh requests and Live Queue commands and replies are sent without retention. Keep both machines' clocks synchronized for Live Queue commands. The bridge omits song titles, artists, and singer names from MQTT by default. Add `--mqtt-share-playback-details` if you want those details stored temporarily by your broker. MQTT carries show state and Live Queue commands, while Singer Screen stills use the authenticated bridge URL and the QR image is generated in Home Assistant.
+
+#### Broker topic permissions
+
+Apply these permissions for the exact device ID printed by the bridge. The paths below are relative to `karabooth/v1/<device-id>/`.
+
+| Topic suffix | Bridge account | Home Assistant account |
+| --- | --- | --- |
+| `availability` | Write | Read |
+| `status` | Write | Read |
+| `request/status` | Read | Write |
+| `room/command` | Read | Write |
+| `room/reply` | Write | Read |
+
+Give only the bridge and Home Assistant these permissions. Verify enforcement on your broker before using Live Queue controls. The Home Assistant Mosquitto app has a reported issue with ACL enforcement on 7.1.3. Use a broker with enforced ACLs, such as standalone Mosquitto, or use the authenticated HTTP connection below. For a same-host or tunneled broker, `--mqtt-plain --mqtt-broker 127.0.0.1 --mqtt-port 1883` explicitly uses unencrypted local MQTT. [Mosquitto permissions](https://mosquitto.org/man/mosquitto-conf-5.html) · [Mosquitto app ACL issue](https://github.com/home-assistant/app-mosquitto/issues/5)
+
+### Connect over HTTP
+
+Start the bridge with `python3 bridge/karabooth_bridge.py serve --config "$HOME/.config/karabooth/ha-bridge.json"` on Linux or macOS, or `py -3.14 bridge/karabooth_bridge.py serve --config $bridgeConfig` on Windows. In the KaraBooth setup flow, choose **HTTPS** and enter **Bridge URL** and **Bridge token**. The flow also accepts literal HTTP loopback as shown below.
 
 Choose the route that matches where Home Assistant runs:
 
@@ -61,7 +92,7 @@ For Home Assistant OS, use the private HTTPS arrangement unless you already mana
 
 ### Enable the optional Singer Screen camera
 
-In KaraBooth, open **Live Queue → LAN Singer Screens**, then start **Singer-Screen Sharing** on your trusted network. Add `--screen-url http://192.168.1.20:4051/stream` to your bridge serve command, using the displayed private address and your configured port. The bridge reads a still from this visual mirror on demand. The QR camera needs only an active room link. [KaraBooth Singer-Screen Sharing](https://github.com/thepropervolume/proper-karaoke-booth/blob/main/docs/singer-screen-sharing.md)
+In KaraBooth, open **Live Queue → LAN Singer Screens**, then start **Singer-Screen Sharing** on your trusted network. Add `--screen-url http://192.168.1.20:4051/stream` to your bridge serve command, using the displayed private address and your configured port. The bridge reads a still from this visual mirror on demand. Use the bridge URL and token for the camera with either connection method. The QR camera needs only an active room link. [KaraBooth Singer-Screen Sharing](https://github.com/thepropervolume/proper-karaoke-booth/blob/main/docs/singer-screen-sharing.md)
 
 ## Install and pair in Home Assistant
 
@@ -70,7 +101,9 @@ In KaraBooth, open **Live Queue → LAN Singer Screens**, then start **Singer-Sc
 1. Sign in to GitHub with repository access and download or clone this repository.
 2. Copy `custom_components/karabooth/` into your Home Assistant configuration directory as `custom_components/karabooth/`. Keep the host bridge on the KaraBooth computer.
 3. Restart Home Assistant.
-4. Open **Settings → Devices & services → Add integration → KaraBooth**. Fill in **Bridge URL** and **Bridge token**, then finish setup.
+4. Open **Settings → Devices & services → Add integration → KaraBooth**, select your connection method, and enter the details above.
+
+Use **Reconfigure** on a KaraBooth integration entry to change connection methods while keeping the same bridge device ID and entities.
 
 ### Marketplace install for a public release
 
@@ -80,6 +113,7 @@ Once the repository is public, an administrator can use **Settings → Marketpla
 
 | Entity type | What it shows or does |
 | --- | --- |
+| Media player | Shows idle, playing, or paused. In the integration's options, enable **Show song title and artist on the media player** to display track details. With MQTT, enable the bridge's detail-sharing flag too. |
 | Sensors | Live Queue state and URL, playback state, queued and pending request counts, and the application version. Enable the optional song title, artist, and singer sensors from the entity settings. |
 | Binary sensors | Host online and whether queue counts are limited by the desktop API. |
 | Switch | Turns Live Queue on or off. The state follows the running app. |
@@ -98,7 +132,7 @@ python -m pip install --group test
 python -m pytest
 ```
 
-The validation workflow runs the tests as well as hassfest and HACS repository checks. Marketplace catalog discovery is a separate step after public release. It needs a public repository with a description, topics, issues enabled, branding, passing checks, and a GitHub release whose version matches the integration manifest. Then submit the repository to `hacs/default`. [Catalog submission guide](https://contributors.home-assistant.io/marketplace/guides/catalog/)
+The validation workflow runs the tests and hassfest. It also runs HACS repository validation when the repository is public. Marketplace catalog discovery needs a public repository with a description, topics, issues enabled, branding, passing checks, and a GitHub release whose version matches the integration manifest. Then submit the repository to `hacs/default`. [Catalog submission guide](https://contributors.home-assistant.io/marketplace/guides/catalog/)
 
 The integration uses Home Assistant's [config flow](https://contributors.home-assistant.io/core/integrations/config-flow/) and [data coordinator](https://contributors.home-assistant.io/core/integrations/fetching-data/) patterns. The [Home Assistant Integration Blueprint](https://github.com/jpawlowski/ha-integration-blueprint) was a reference for the project layout.
 
