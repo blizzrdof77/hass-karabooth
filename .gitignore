@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Pairing tokens, local Home Assistant state, and TLS keys.
+ha-bridge.json
+karabooth-bridge.json
+*.key
+*.pem
+.env
+.storage/
+.homeassistant/

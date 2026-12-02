@@ -1,0 +1,23 @@
+[project]
+name = "hass-karabooth"
+version = "0.1.0"
+description = "Home Assistant integration for KaraBooth"
+requires-python = ">=3.14.2"
+license = "MPL-2.0"
+
+[dependency-groups]
+test = [
+    # Camera platform imports the stream component. Match Core's test-time dependencies.
+    "av==19.0.0",
+    "homeassistant==2026.11.3",
+    "numpy==2.3.2",
+    "pypng==0.20220715.0",
+    "pytest-homeassistant==2026.11.3",
+    "PyTurboJPEG==1.8.3",
+    "qrcode==8.2",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,97 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to KaraBooth",
+        "description": "Enter the URL and token from the KaraBooth bridge. Use a trusted HTTPS bridge URL or an HTTP URL on 127.0.0.1 with an explicit port.",
+        "data": {
+          "endpoint": "Bridge URL",
+          "token": "Bridge token"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reconnect to KaraBooth",
+        "description": "Enter the current token configured in the KaraBooth bridge.",
+        "data": {
+          "token": "Bridge token"
+        }
+      },
+      "reconfigure": {
+        "title": "Update the KaraBooth connection",
+        "description": "Enter the new URL and token for the same KaraBooth bridge.",
+        "data": {
+          "endpoint": "Bridge URL",
+          "token": "Bridge token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach the bridge. Check that it is running and the URL is reachable from Home Assistant.",
+      "invalid_auth": "The bridge rejected this token.",
+      "invalid_endpoint": "Enter an HTTPS origin or http://127.0.0.1 with a port. Leave out the path, username, and query.",
+      "invalid_response": "The bridge returned an unsupported or invalid response.",
+      "invalid_token": "Enter the URL-safe bearer token from the bridge."
+    },
+    "abort": {
+      "already_configured": "This KaraBooth bridge is already configured.",
+      "reauth_successful": "KaraBooth reconnected.",
+      "reconfigure_successful": "The KaraBooth connection was updated.",
+      "wrong_device": "This connection points to a different KaraBooth bridge. Add it as a new device."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "host_online": {"name": "Host online"},
+      "queue_truncated": {"name": "Queue counts limited"}
+    },
+    "button": {
+      "refresh": {"name": "Refresh"},
+      "start_live_queue": {"name": "Start Live Queue"},
+      "stop_live_queue": {"name": "Stop Live Queue"}
+    },
+    "camera": {
+      "live_queue_qr": {"name": "Live Queue QR code"},
+      "singer_screen": {"name": "Singer screen"}
+    },
+    "sensor": {
+      "application_version": {"name": "Application version"},
+      "room_state": {
+        "name": "Live Queue state",
+        "state": {
+          "stopped": "Stopped",
+          "starting": "Starting",
+          "online": "Online",
+          "reconnecting": "Reconnecting",
+          "stopping": "Stopping",
+          "failed": "Failed"
+        }
+      },
+      "join_url": {"name": "Live Queue URL"},
+      "queued_requests": {"name": "Queued requests"},
+      "pending_requests": {"name": "Pending requests"},
+      "playback_state": {
+        "name": "Playback state",
+        "state": {"playing": "Playing", "paused": "Paused", "idle": "Idle"}
+      },
+      "song_title": {"name": "Song title"},
+      "artist": {"name": "Artist"},
+      "singer": {"name": "Singer"}
+    },
+    "switch": {
+      "live_queue": {"name": "Live Queue"}
+    },
+    "text": {
+      "room_code": {"name": "Room code for next start"},
+      "qr_destination": {"name": "QR destination override"}
+    }
+  },
+  "exceptions": {
+    "invalid_token": {"message": "The KaraBooth bridge rejected its token."},
+    "update_failed": {"message": "Could not refresh the KaraBooth bridge."},
+    "bridge_identity_changed": {"message": "The bridge identity changed. Check the URL or restore the bridge's previous device ID."},
+    "invalid_room_code": {"message": "Use 3–48 lowercase letters, numbers, or hyphens, beginning and ending with a letter or number. Reserved names are unavailable."},
+    "invalid_qr_destination": {"message": "Enter a valid HTTPS URL or clear the override."},
+    "room_action_failed": {"message": "KaraBooth could not complete the Live Queue action. Check that the host is running and try again."},
+    "room_control_unavailable": {"message": "Live Queue control is unavailable. Check that KaraBooth is running and its Local API is enabled."}
+  }
+}
