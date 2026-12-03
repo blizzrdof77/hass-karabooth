@@ -1,6 +1,8 @@
 """Exercise the Home Assistant pairing flow and bridge API transport."""
 
+import hmac
 from dataclasses import replace
+from ipaddress import IPv4Address
 from unittest.mock import AsyncMock
 
 import pytest
@@ -8,6 +10,8 @@ from aiohttp import ClientSession, web
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.mqtt import MqttServiceInfo
+from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.karabooth.api import (
@@ -35,6 +39,44 @@ INITIAL_TOKEN = "a" * 43
 REPLACEMENT_TOKEN = "b" * 43
 ENDPOINT = "https://booth.example"
 OFFLINE = KaraBoothStatus(DEVICE, None, False, None, None, None, False)
+ZEROCONF_SERVICE = "_karabooth._tcp.local."
+
+
+def mqtt_discovery_info(
+    device_id: str = DEVICE, payload: str | bytes = "online"
+) -> MqttServiceInfo:
+    """Describe the availability message the bridge already publishes."""
+    return MqttServiceInfo(
+        topic=f"karabooth/v1/{device_id}/availability",
+        payload=payload,
+        qos=1,
+        retain=True,
+        subscribed_topic="karabooth/v1/+/availability",
+        timestamp=0,
+    )
+
+
+def zeroconf_discovery_info(**overrides: str) -> ZeroconfServiceInfo:
+    """Describe a LAN advertisement with a hostname used for TLS."""
+    address = IPv4Address("192.168.10.20")
+    endpoint = f"{ENDPOINT}:48320"
+    message = f"karabooth/https-discovery/v1\n{DEVICE}\n{endpoint}"
+    proof = hmac.digest(INITIAL_TOKEN.encode(), message.encode(), "sha256").hex()
+    return ZeroconfServiceInfo(
+        ip_address=address,
+        ip_addresses=[address],
+        port=48320,
+        hostname="booth.local.",
+        type=ZEROCONF_SERVICE,
+        name=f"KaraBooth {DEVICE}.{ZEROCONF_SERVICE}",
+        properties={
+            "api": "1",
+            "device_id": DEVICE,
+            "endpoint": endpoint,
+            "proof": proof,
+            **overrides,
+        },
+    )
 
 
 @pytest.fixture
@@ -193,10 +235,185 @@ async def test_mqtt_pairing_requires_a_configured_broker(
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"next_step_id": "mqtt"}
     )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_DEVICE_ID: DEVICE}
-    )
+    assert result["step_id"] == "mqtt_setup"
+    assert result["description_placeholders"] == {
+        "mqtt_setup_url": "https://my.home-assistant.io/redirect/config_flow_start/?domain=mqtt"
+    }
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "mqtt_setup"
     assert result["errors"] == {"base": "mqtt_not_configured"}
+    MockConfigEntry(domain="mqtt").add_to_hass(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "mqtt"
+
+
+async def test_mqtt_onboarding_can_switch_to_https(
+    hass: HomeAssistant, enable_custom_integrations: None
+) -> None:
+    """The new setup prompt leaves HTTPS available without setting up MQTT."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "mqtt"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"use_https": True}
+    )
+    assert result["step_id"] == "https"
+    assert not hass.config_entries.async_entries("mqtt")
+
+
+async def test_mqtt_discovery_needs_confirmation_and_fresh_state(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    get_status: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MQTT discovers the configured bridge without needing an HTTP secret."""
+    MockConfigEntry(domain="mqtt").add_to_hass(hass)
+    validate = AsyncMock(side_effect=KaraBoothConnectionError())
+    monkeypatch.setattr(
+        "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_validate_mqtt",
+        validate,
+    )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_MQTT},
+        data=mqtt_discovery_info(payload=b"online"),
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "mqtt_discovery_confirm"
+    assert result["description_placeholders"] == {"device_id": DEVICE}
+    assert result["data_schema"] is None
+    validate.assert_not_awaited()
+    get_status.assert_not_awaited()
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    assert result["errors"] == {"base": "mqtt_cannot_connect"}
+    validate.assert_awaited_once_with(DEVICE, "", "")
+    validate.side_effect = None
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == DEVICE
+    assert result["data"] == {CONF_TRANSPORT: TRANSPORT_MQTT}
+    get_status.assert_not_awaited()
+
+    duplicate = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_ZEROCONF},
+        data=zeroconf_discovery_info(),
+    )
+    assert duplicate["type"] is FlowResultType.ABORT
+    assert duplicate["reason"] == "already_configured"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        mqtt_discovery_info(payload="offline"),
+        mqtt_discovery_info(payload="online\n"),
+        mqtt_discovery_info(device_id=DEVICE.upper()),
+        replace(mqtt_discovery_info(), topic=f"karabooth/v1/{DEVICE}/status"),
+    ],
+)
+async def test_mqtt_discovery_ignores_invalid_availability(
+    hass: HomeAssistant, enable_custom_integrations: None, message: MqttServiceInfo
+) -> None:
+    """Accept only an online payload in a canonical device availability topic."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_MQTT}, data=message
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "invalid_discovery_info"
+
+
+async def test_zeroconf_prompts_before_authenticating_discovered_origin(
+    hass: HomeAssistant, enable_custom_integrations: None, get_status: AsyncMock
+) -> None:
+    """Discovery selects the origin but the user supplies its secret explicitly."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_ZEROCONF},
+        data=zeroconf_discovery_info(),
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "https_discovery_confirm"
+    assert result["description_placeholders"] == {"endpoint": f"{ENDPOINT}:48320"}
+    assert list(result["data_schema"].schema) == [CONF_TOKEN]
+    assert (
+        result["data_schema"].schema[CONF_TOKEN].serialize()["selector"]["text"]["type"]
+        == "password"
+    )
+    get_status.assert_not_awaited()
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: REPLACEMENT_TOKEN}
+    )
+    assert result["errors"] == {"base": "discovery_token_mismatch"}
+    get_status.assert_not_awaited()
+
+    get_status.return_value = replace(OFFLINE, device_id=SECOND_DEVICE)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: INITIAL_TOKEN}
+    )
+    assert result["errors"] == {"base": "discovery_wrong_device"}
+    get_status.return_value = OFFLINE
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: INITIAL_TOKEN}
+    )
+    await hass.async_block_till_done()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == DEVICE
+    assert result["data"] == {
+        CONF_ENDPOINT: f"{ENDPOINT}:48320",
+        CONF_TOKEN: INITIAL_TOKEN,
+    }
+
+
+async def test_zeroconf_copied_proof_does_not_send_token_to_spoofed_endpoint(
+    hass: HomeAssistant, enable_custom_integrations: None, get_status: AsyncMock
+) -> None:
+    """A forged service cannot repurpose the real proof for a different origin."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_ZEROCONF},
+        data=zeroconf_discovery_info(endpoint="https://other.example:48320"),
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TOKEN: INITIAL_TOKEN}
+    )
+    assert result["errors"] == {"base": "discovery_token_mismatch"}
+    get_status.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "discovery_info",
+    [
+        zeroconf_discovery_info(api="unsupported"),
+        zeroconf_discovery_info(device_id=DEVICE.upper()),
+        zeroconf_discovery_info(endpoint="http://127.0.0.1:48320"),
+        zeroconf_discovery_info(endpoint=f"{ENDPOINT}:48321"),
+        zeroconf_discovery_info(endpoint=f"{ENDPOINT}:48320/v1/status"),
+        zeroconf_discovery_info(endpoint="https://192.168.10.21:48320"),
+        zeroconf_discovery_info(proof="malformed"),
+        replace(zeroconf_discovery_info(), ip_address=IPv4Address("127.0.0.1")),
+    ],
+)
+async def test_zeroconf_rejects_invalid_discovery_records(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    get_status: AsyncMock,
+    discovery_info: ZeroconfServiceInfo,
+) -> None:
+    """Drop unrecognized records and do not fetch their endpoints."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_ZEROCONF}, data=discovery_info
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "invalid_discovery_info"
+    get_status.assert_not_awaited()
 
 
 async def test_switch_transport_keeps_the_same_device(

@@ -7,6 +7,7 @@ import threading
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
 
 import pytest
 
@@ -15,12 +16,16 @@ from bridge.karabooth_bridge import (
     BridgeHTTPServer,
     HostError,
     Pairing,
+    booth_pairing_path,
     init_pairing,
     load_pairing,
+    pairing_details,
     project_playback,
+    register_pairing,
     screen_frame,
     screen_target,
 )
+from bridge.karabooth_discovery import listener_endpoint
 
 PAIR = Pairing("fc81d0a8-c27f-428a-a33c-a5da0faff080", "t" * 43)
 INSTANCE = {"pid": 23, "profileId": "local-profile", "instanceId": "current"}
@@ -111,6 +116,58 @@ def test_config_is_stable_and_exclusive(tmp_path):
         path.chmod(0o644)
         with pytest.raises(ValueError, match="mode 0600"):
             load_pairing(path)
+
+
+def test_saved_pairing_connection_details_are_private_and_identity_bound(tmp_path):
+    descriptor = booth_pairing_path(tmp_path)
+    assert descriptor == tmp_path / "home-assistant.json"
+    assert pairing_details(descriptor, PAIR, False) == {
+        "device_id": PAIR.device_id,
+        "endpoint": None,
+    }
+    register_pairing(descriptor, PAIR, "http://127.0.0.1:48320")
+    assert pairing_details(descriptor, PAIR, False) == {
+        "device_id": PAIR.device_id,
+        "endpoint": "http://127.0.0.1:48320",
+    }
+    register_pairing(descriptor, PAIR, "https://booth.example.test:48320")
+    assert pairing_details(descriptor, PAIR, True) == {
+        "device_id": PAIR.device_id,
+        "endpoint": "https://booth.example.test:48320",
+        "token": PAIR.token,
+    }
+    other = Pairing(PAIR.device_id, "a" * 43)
+    assert pairing_details(descriptor, other, True) == {
+        "device_id": PAIR.device_id,
+        "endpoint": None,
+        "token": other.token,
+    }
+    if os.name != "nt":
+        assert descriptor.stat().st_mode & 0o777 == 0o600
+        descriptor.chmod(0o644)
+        with pytest.raises(ValueError):
+            register_pairing(descriptor, PAIR, "http://127.0.0.1:48320")
+
+
+def test_bridge_origin_for_https_discovery_agrees_with_the_listener():
+    address = IPv4Address("192.168.1.20")
+    assert listener_endpoint(None, IPv4Address("127.0.0.1"), 48320, False) == (
+        "http://127.0.0.1:48320"
+    )
+    assert listener_endpoint(None, address, 48320, True) is None
+    assert listener_endpoint(
+        "https://BOOTH.example.test:48320/", address, 48320, True
+    ) == ("https://booth.example.test:48320")
+    for invalid in (
+        "http://booth.example.test:48320",
+        "https://192.168.1.21:48320",
+        "https://booth.example.test:48321",
+        "https://booth.example.test:48320/v1",
+        "https://secret@booth.example.test:48320",
+        "https://booth.example.test:48320?",
+    ):
+        with pytest.raises(ValueError):
+            listener_endpoint(invalid, address, 48320, True)
 
 
 def test_validated_observation_omits_private_upstream_fields():

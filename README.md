@@ -45,7 +45,7 @@ The `init` command displays the bridge token used for HTTP pairing. The pairing 
    On Windows, use `py -3.14` in place of `python` to match the bridge commands above.
 
 3. Enter the broker password when the bridge prompts. The default port is 8883. Use `--mqtt-port` for another port and `--mqtt-ca` with a trusted CA file for a private certificate authority. To run unattended, use `python bridge/karabooth_bridge.py mqtt-password --file /private/karabooth-mqtt-password` to create a protected password file, then add `--mqtt-password-file /private/karabooth-mqtt-password` to `serve`.
-4. In **Add integration → KaraBooth**, select **MQTT** and enter the **Bridge device ID** from the bridge output. The bridge needs to be online to finish setup. For the optional Singer Screen camera, also enter its authenticated **Bridge URL** and **Bridge token** together.
+4. With the bridge online, open **Settings → Devices & services** and select the discovered **KaraBooth** under **Discovered**. Confirm to pair without entering a device ID or bridge token. If discovery is unavailable, use **Add integration → KaraBooth → MQTT** and enter the bridge device ID. The MQTT option offers to set up Home Assistant's built-in MQTT integration if it hasn't been configured yet. To add the optional Singer Screen camera to an MQTT connection, reconfigure the entry and enter its **Bridge URL** and **Bridge token** together.
 
 MQTT state and availability are retained. State refresh requests and Live Queue commands and replies are sent without retention. Keep both machines' clocks synchronized for Live Queue commands. The bridge omits song titles, artists, and singer names from MQTT by default. Add `--mqtt-share-playback-details` if you want those details stored temporarily by your broker. MQTT carries show state and Live Queue commands, while Singer Screen stills use the authenticated bridge URL and the QR image is generated in Home Assistant.
 
@@ -89,6 +89,27 @@ ssh -NT -o ExitOnForwardFailure=yes \
 ```
 
 For Home Assistant OS, use the private HTTPS arrangement unless you already manage an SSH tunnel that Home Assistant can reach. A container's loopback belongs to that container. Test the endpoint from Home Assistant's network, and keep the bridge on a trusted LAN or VPN.
+
+#### Find the HTTPS bridge automatically
+
+On the KaraBooth computer, install `bridge/requirements-discovery.txt` in the bridge's Python environment. Add `--bridge-url https://booth.example.net:48320 --discover --register-with-booth` to the private HTTPS listener command. Use the hostname on the TLS certificate and the actual listener port. The discovery announcement stays on the selected LAN interface and carries an authenticated URL hint. The bridge token stays private.
+
+In Home Assistant, select the discovered **KaraBooth**, verify the displayed URL, and enter the bridge token to authorize the connection. The bridge and Home Assistant must share a network that supports mDNS. For a VPN, different subnet, or local loopback, use the manual connection if discovery is unavailable.
+
+#### Retrieve the bridge URL and token
+
+Start the bridge with `--register-with-booth` to make its connection details available to the logged-in desktop owner. For TLS, also provide `--bridge-url`. If you launch KaraBooth with a custom profile, pass the same `--profile-dir` to the bridge and the CLI.
+
+```sh
+python bridge/karabooth_bridge.py pairing --config /path/to/ha-bridge.json
+python bridge/karabooth_bridge.py pairing --config /path/to/ha-bridge.json --show-token
+```
+
+On Windows, use `py -3.14` in place of `python`. The first command gives the saved bridge URL and ID. The second also displays the dedicated Home Assistant token. Keep that output private.
+
+Start the bridge with `--register-with-booth` again whenever you change its listen address, port, or HTTPS hostname so the saved URL follows the change.
+
+On KaraBooth builds that support Home Assistant pairing retrieval, use `karabooth-cli home-assistant status` for the same connection details or add `--include-token` to show the token. The corresponding authenticated owner-only loopback API is `GET /v1/home-assistant` with optional `?includeToken=true`.
 
 ### Enable the optional Singer Screen camera
 

@@ -319,14 +319,16 @@ def mqtt_bridge(tmp_path):
 
 
 @pytest.mark.enable_socket
+@pytest.mark.parametrize("discover", [False, True], ids=["manual", "discovery"])
 async def test_home_assistant_pairs_and_controls_a_real_broker(
     hass,
     enable_custom_integrations,
     mqtt_bridge,
     monkeypatch,
+    discover,
 ):
     from homeassistant.components import mqtt as ha_mqtt
-    from homeassistant.config_entries import SOURCE_USER
+    from homeassistant.config_entries import SOURCE_MQTT, SOURCE_USER
     from homeassistant.data_entry_flow import FlowResultType
     from pytest_homeassistant.common import MockConfigEntry
 
@@ -347,7 +349,7 @@ async def test_home_assistant_pairs_and_controls_a_real_broker(
             "username": "ha",
             "password": "synthetic-fixture",
         },
-        options={"discovery": False},
+        options={"discovery": discover},
     )
     mqtt_entry.add_to_hass(hass)
     installed = None
@@ -357,17 +359,29 @@ async def test_home_assistant_pairs_and_controls_a_real_broker(
             while not ha_mqtt.is_connected(hass):
                 await asyncio.sleep(0.02)
 
-        setup = await hass.config_entries.flow.async_init(
-            "karabooth", context={"source": SOURCE_USER}
-        )
-        assert setup["type"] is FlowResultType.MENU
-        setup = await hass.config_entries.flow.async_configure(
-            setup["flow_id"], {"next_step_id": "mqtt"}
-        )
-        assert setup["type"] is FlowResultType.FORM
-        setup = await hass.config_entries.flow.async_configure(
-            setup["flow_id"], {"device_id": device_id}
-        )
+        flow = hass.config_entries.flow
+        if discover:
+            async with asyncio.timeout(10):
+                while not (
+                    pending := flow.async_progress_by_handler(
+                        "karabooth", match_context={"source": SOURCE_MQTT}
+                    )
+                ):
+                    await asyncio.sleep(0.02)
+            assert len(pending) == 1
+            assert pending[0]["step_id"] == "mqtt_discovery_confirm"
+            assert pending[0]["context"]["unique_id"] == device_id
+            setup = await flow.async_configure(pending[0]["flow_id"], {})
+        else:
+            setup = await flow.async_init("karabooth", context={"source": SOURCE_USER})
+            assert setup["type"] is FlowResultType.MENU
+            setup = await flow.async_configure(
+                setup["flow_id"], {"next_step_id": "mqtt"}
+            )
+            assert setup["type"] is FlowResultType.FORM
+            setup = await flow.async_configure(
+                setup["flow_id"], {"device_id": device_id}
+            )
         assert setup["type"] is FlowResultType.CREATE_ENTRY
         installed = setup["result"]
         await hass.async_block_till_done()

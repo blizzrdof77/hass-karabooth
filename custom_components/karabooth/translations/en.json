@@ -16,6 +16,13 @@
           "token": "Bridge token"
         }
       },
+      "https_discovery_confirm": {
+        "title": "Connect to the KaraBooth bridge found on your network",
+        "description": "Home Assistant found {endpoint}. Check that this matches the bridge URL on your KaraBooth computer, then enter its token to connect.",
+        "data": {
+          "token": "Bridge token"
+        }
+      },
       "reauth_confirm": {
         "title": "Reconnect to KaraBooth",
         "description": "Enter the current token configured in the KaraBooth bridge.",
@@ -38,6 +45,17 @@
           "endpoint": "Singer Screen bridge URL (optional)",
           "token": "Singer Screen bridge token (optional)"
         }
+      },
+      "mqtt_setup": {
+        "title": "Set up Home Assistant MQTT",
+        "description": "[Open Home Assistant's built-in MQTT setup]({mqtt_setup_url}) to connect your broker or set up Mosquitto where available. Return here and continue. You can also use HTTPS without MQTT.",
+        "data": {
+          "use_https": "Use HTTPS instead"
+        }
+      },
+      "mqtt_discovery_confirm": {
+        "title": "Connect to the KaraBooth bridge found over MQTT",
+        "description": "Home Assistant found KaraBooth bridge {device_id} on your MQTT broker. Confirm to add it."
       }
     },
     "error": {
@@ -49,10 +67,13 @@
       "invalid_device_id": "Enter the bridge device ID as shown by the KaraBooth bridge.",
       "mqtt_not_configured": "Set up Home Assistant's MQTT integration before pairing the bridge.",
       "mqtt_cannot_connect": "No fresh KaraBooth status was available on MQTT or the optional Singer Screen endpoint could not connect.",
-      "camera_wrong_device": "The Singer Screen endpoint did not identify the same KaraBooth bridge."
+      "camera_wrong_device": "The Singer Screen endpoint did not identify the same KaraBooth bridge.",
+      "discovery_wrong_device": "This URL belongs to a different KaraBooth bridge. Check the URL on the KaraBooth computer or use manual setup.",
+      "discovery_token_mismatch": "This token does not verify the advertised bridge URL. Check the URL and token on the KaraBooth computer, then try again or use manual setup."
     },
     "abort": {
       "already_configured": "This KaraBooth bridge is already configured.",
+      "invalid_discovery_info": "This device did not advertise a valid KaraBooth connection.",
       "reauth_successful": "KaraBooth reconnected.",
       "reconfigure_successful": "The KaraBooth connection was updated.",
       "wrong_device": "This connection points to a different KaraBooth bridge. Add it as a new device."

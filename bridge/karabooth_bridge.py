@@ -13,6 +13,7 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import threading
 import time
 from contextlib import nullcontext
@@ -27,12 +28,16 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 if __package__:
+    from .karabooth_discovery import advertise, listener_endpoint
     from .karabooth_errors import HostError
 else:
+    from karabooth_discovery import advertise, listener_endpoint
     from karabooth_errors import HostError
 
 VERSION = 1
 PORT = 48320
+BOOTH_PROFILE_NAME = "proper-karaoke-booth"
+BOOTH_PAIRING_FILE = "home-assistant.json"
 MAX_FRAME_BYTES = 2 * 1024 * 1024
 CLI_TIMEOUT = 7.0
 ROOM_STATES = {"stopped", "starting", "online", "reconnecting", "stopping", "failed"}
@@ -192,6 +197,84 @@ def load_pairing(path: Path) -> Pairing:
     if not isinstance(token, str) or not TOKEN.fullmatch(token):
         raise ValueError("Invalid bridge pairing token.")
     return Pairing(device_id, token)
+
+
+def booth_pairing_path(profile: Path | None) -> Path:
+    """Use the same per-user directory as the installed KaraBooth CLI."""
+    if profile is None:
+        if os.name == "nt":
+            base = Path(
+                os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming"
+            )
+        elif sys.platform == "darwin":
+            base = Path.home() / "Library" / "Application Support"
+        else:
+            base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+            if not base.is_absolute():
+                raise ValueError("XDG_CONFIG_HOME must be an absolute path.")
+        profile = base / BOOTH_PROFILE_NAME
+    return profile.expanduser().absolute() / BOOTH_PAIRING_FILE
+
+
+def register_pairing(path: Path, pairing: Pairing, endpoint: str) -> None:
+    """Atomically update the owner-only pairing descriptor read by KaraBooth."""
+    profile = path.parent.lstat()
+    is_reparse = getattr(profile, "st_file_attributes", 0) & getattr(
+        stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0
+    )
+    if (
+        not stat.S_ISDIR(profile.st_mode)
+        or is_reparse
+        or (
+            os.name != "nt"
+            and (profile.st_uid != os.getuid() or profile.st_mode & 0o022)
+        )
+    ):
+        raise ValueError(
+            "Use an existing, owner-controlled KaraBooth profile directory."
+        )
+    try:
+        _file_info(path)
+    except FileNotFoundError:
+        pass
+    else:
+        if os.name == "nt":
+            _windows_private(path, _windows_sid())
+    pending = path.with_name(f".home-assistant-{secrets.token_hex(12)}.tmp")
+    data = {
+        "device_id": pairing.device_id,
+        "endpoint": endpoint,
+        "token": pairing.token,
+    }
+    _write_private(pending, json.dumps(data).encode("ascii") + b"\n")
+    try:
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def pairing_details(path: Path, pairing: Pairing, show_token: bool) -> dict:
+    """Read the saved endpoint for this pairing and redact its token by default."""
+    endpoint = None
+    try:
+        value = json.loads(_read_private(path))
+    except FileNotFoundError:
+        pass
+    else:
+        if (
+            isinstance(value, dict)
+            and value.get("device_id") == pairing.device_id
+            and isinstance(value.get("token"), str)
+            and compare_digest(
+                value["token"].encode("utf-8"), pairing.token.encode("ascii")
+            )
+            and isinstance(value.get("endpoint"), str)
+        ):
+            endpoint = value["endpoint"]
+    result = {"device_id": pairing.device_id, "endpoint": endpoint}
+    if show_token:
+        result["token"] = pairing.token
+    return result
 
 
 def _text(value) -> str | None:
@@ -688,6 +771,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     steps = parser.add_subparsers(dest="command", required=True)
     init = steps.add_parser("init", help="create a private pairing configuration")
+    pairing_info = steps.add_parser(
+        "pairing", help="show saved bridge connection details"
+    )
+    pairing_info.add_argument(
+        "--show-token",
+        action="store_true",
+        help="include the bridge token in the output",
+    )
     mqtt_password = steps.add_parser(
         "mqtt-password", help="store a private MQTT broker password"
     )
@@ -695,16 +786,33 @@ def main() -> None:
     serve = steps.add_parser(
         "serve", help="run the paired bridge as the KaraBooth desktop user"
     )
-    for step in (init, serve):
+    for step in (init, pairing_info, serve):
         step.add_argument("--config", type=Path, required=True)
     serve.add_argument("--cli", help="path to the installed karabooth-cli")
-    serve.add_argument(
-        "--profile-dir", type=Path, help="KaraBooth profile directory, if overridden"
-    )
+    for step in (pairing_info, serve):
+        step.add_argument(
+            "--profile-dir",
+            type=Path,
+            help="KaraBooth profile directory, if overridden",
+        )
     serve.add_argument("--listen", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=PORT)
     serve.add_argument("--certfile", type=Path)
     serve.add_argument("--keyfile", type=Path)
+    serve.add_argument(
+        "--bridge-url",
+        help="HTTPS origin using the certificate hostname and listener port",
+    )
+    serve.add_argument(
+        "--discover",
+        action="store_true",
+        help="announce the HTTPS listener on the LAN using mDNS",
+    )
+    serve.add_argument(
+        "--register-with-booth",
+        action="store_true",
+        help="save connection details for the owner API and CLI",
+    )
     serve.add_argument(
         "--mqtt-broker", help="MQTT 5 broker hostname; enable publish and control"
     )
@@ -750,6 +858,17 @@ def main() -> None:
             print(f"Bridge device ID: {pairing.device_id}")
             print(f"Bridge token (enter once in Home Assistant): {pairing.token}")
             return
+        if args.command == "pairing":
+            print(
+                json.dumps(
+                    pairing_details(
+                        booth_pairing_path(args.profile_dir),
+                        load_pairing(config),
+                        args.show_token,
+                    )
+                )
+            )
+            return
         address = IPv4Address(args.listen)
         if not 1 <= args.port <= 65535:
             parser.error("Use a port between 1 and 65535.")
@@ -763,6 +882,18 @@ def main() -> None:
             address in net for net in LAN_NETWORKS
         ):
             parser.error("Use 127.0.0.1 or the host's private LAN IPv4 address.")
+        try:
+            endpoint = listener_endpoint(
+                args.bridge_url, address, args.port, bool(args.certfile)
+            )
+        except ValueError as err:
+            parser.error(str(err))
+        if args.discover and (args.bridge_url is None or address.is_loopback):
+            parser.error(
+                "LAN discovery requires a private --listen address and an HTTPS --bridge-url."
+            )
+        if args.register_with_booth and endpoint is None:
+            parser.error("Registering an HTTPS listener requires --bridge-url.")
         cli = args.cli or shutil.which("karabooth-cli")
         if not cli:
             parser.error(
@@ -793,14 +924,41 @@ def main() -> None:
                 server.socket = tls.wrap_socket(
                     server.socket, server_side=True, do_handshake_on_connect=False
                 )
+            if args.register_with_booth:
+                try:
+                    register_pairing(
+                        booth_pairing_path(profile_dir), bridge.pairing, endpoint
+                    )
+                except OSError, ValueError, subprocess.SubprocessError:
+                    parser.error(
+                        "Could not register the bridge. Use your existing KaraBooth profile and run the bridge as the same OS user."
+                    )
             scheme = "https" if tls else "http"
             print(
                 f"KaraBooth bridge listening on {scheme}://{address}:{args.port}",
                 flush=True,
             )
             print(f"Bridge device ID: {bridge.pairing.device_id}", flush=True)
-            with _mqtt_context(args, bridge, parser):
-                server.serve_forever()
+            discovery = (
+                advertise(
+                    address,
+                    args.port,
+                    bridge.pairing.device_id,
+                    endpoint,
+                    bridge.pairing.token,
+                )
+                if args.discover
+                else nullcontext()
+            )
+            try:
+                with discovery, _mqtt_context(args, bridge, parser):
+                    server.serve_forever()
+            except ImportError:
+                if not args.discover:
+                    raise
+                parser.error(
+                    "Install bridge/requirements-discovery.txt to use LAN discovery."
+                )
     except FileExistsError:
         parser.exit(
             1,
