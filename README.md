@@ -120,7 +120,7 @@ In KaraBooth, open **Live Queue → LAN Singer Screens**, then start **Singer-Sc
 <!-- ha-marketplace:exclude-start -->
 ### Install from Home Assistant Marketplace
 
-Open the [KaraBooth listing on your Home Assistant instance](https://my.home-assistant.io/redirect/marketplace_repository/?owner=blizzrdof77&repository=hass-karabooth&category=integration), or open **Settings → Marketplace → Add from link** and enter `https://github.com/blizzrdof77/hass-karabooth`. Connect GitHub when prompted. Select **KaraBooth**, choose **Install**, and follow the setup flow. [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
+Open the [KaraBooth listing on your Home Assistant instance](https://my.home-assistant.io/redirect/marketplace_repository/?owner=thepropervolume&repository=ha-karabooth&category=integration), or open **Settings → Marketplace → Add from link** and enter `https://github.com/thepropervolume/ha-karabooth`. Connect GitHub when prompted. Select **KaraBooth**, choose **Install**, and follow the setup flow. [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)
 
 ### Manual install
 
