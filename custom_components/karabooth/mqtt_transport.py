@@ -1,6 +1,7 @@
 """Use the Home Assistant MQTT connection for one explicitly paired bridge."""
 
 import asyncio
+import hmac
 import json
 import math
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from .api import (
     RoomAction,
     parse_status,
     valid_bridge_id,
+    valid_control_key,
     valid_room_code,
 )
 
@@ -47,6 +49,12 @@ def _parse_object(payload: object, maximum: int) -> dict[str, object] | None:
     return value if isinstance(value, dict) else None
 
 
+def _signature(key: str, *fields: str | int | None) -> str:
+    """Sign the compact JSON array shared with the desktop publisher."""
+    encoded = json.dumps(fields, separators=(",", ":")).encode("ascii")
+    return hmac.digest(key.encode("utf-8"), encoded, "sha256").hex()
+
+
 class KaraBoothMqttClient:
     """Subscribe to fresh state and send bounded, correlated room requests."""
 
@@ -55,6 +63,8 @@ class KaraBoothMqttClient:
         hass: HomeAssistant,
         device_id: str,
         camera: KaraBoothClient | None = None,
+        *,
+        control_key: str | None = None,
     ) -> None:
         """Scope all topics to a user-provided bridge identity."""
         if not valid_bridge_id(device_id):
@@ -63,6 +73,7 @@ class KaraBoothMqttClient:
         self._device_id = device_id
         self._topic_base = f"karabooth/v1/{device_id}/"
         self._camera = camera
+        self._control_key = control_key if valid_control_key(control_key) else None
         self._offline = KaraBoothStatus(device_id, None, False, None, None, None, False)
         self._listener: Callable[[KaraBoothStatus], None] | None = None
         self._unsubs: list[Callable[[], None]] = []
@@ -75,7 +86,7 @@ class KaraBoothMqttClient:
         self._last_status: KaraBoothStatus | None = None
         self._published_at: float | None = None
         self._last_request = -math.inf
-        self._pending: tuple[str, asyncio.Future[bool]] | None = None
+        self._pending: tuple[str, asyncio.Future[bool], str | None] | None = None
 
     async def async_start(self) -> None:
         """Attach only to Home Assistant's configured MQTT client."""
@@ -182,11 +193,15 @@ class KaraBoothMqttClient:
             return
         if snapshot.device_id != self._device_id:
             return
-        self._latest = (
-            replace(snapshot, screen_configured=False)
-            if snapshot.screen_configured and self._camera is None
-            else snapshot
-        )
+        if snapshot.screen_configured and self._camera is None:
+            snapshot = replace(snapshot, screen_configured=False)
+        if (
+            snapshot.control_key_required
+            and self._control_key is None
+            and snapshot.room is not None
+        ):
+            snapshot = replace(snapshot, room=replace(snapshot.room, available=False))
+        self._latest = snapshot
         self._published_at = published_at
         if self._deadline is not None:
             self._deadline.cancel()
@@ -199,16 +214,32 @@ class KaraBoothMqttClient:
     def _async_reply(self, message: mqtt.ReceiveMessage) -> None:
         if message.retain or self._pending is None:
             return
-        request_id, future = self._pending
+        request_id, future, signing_key = self._pending
         value = _parse_object(message.payload, _REPLY_LIMIT)
         if (
-            self._bridge_online
-            and not future.done()
-            and value is not None
-            and value.get("request_id") == request_id
-            and isinstance(accepted := value.get("accepted"), bool)
+            not self._bridge_online
+            or future.done()
+            or value is None
+            or value.get("request_id") != request_id
+            or not isinstance(accepted := value.get("accepted"), bool)
         ):
-            future.set_result(accepted)
+            return
+        if signing_key is not None:
+            error = value.get("error")
+            signature = value.get("signature")
+            if (
+                (error is not None and not isinstance(error, str))
+                or accepted != (error is None)
+                or not isinstance(signature, str)
+                or len(signature) != 64
+                or not signature.isascii()
+                or not hmac.compare_digest(
+                    signature,
+                    _signature(signing_key, self._device_id, request_id, error),
+                )
+            ):
+                return
+        future.set_result(accepted)
 
     @callback
     def _clear_snapshot(self) -> None:
@@ -285,9 +316,13 @@ class KaraBoothMqttClient:
 
     async def async_set_room(self, action: RoomAction, slug: str | None = None) -> None:
         """Send one explicit action and wait for its short-lived acknowledgement."""
+        status = self._current()
+        signing_key = self._control_key if status.control_key_required else None
         if (
             not self._connected
-            or not self._current().host_online
+            or not status.host_online
+            or status.room is None
+            or not status.room.available
             or self._pending is not None
             or action not in ("start", "stop")
             or (slug is not None and (action != "start" or not valid_room_code(slug)))
@@ -295,11 +330,18 @@ class KaraBoothMqttClient:
             raise KaraBoothActionError("The MQTT Live Queue control is unavailable")
         request_id = str(uuid4())
         future: asyncio.Future[bool] = self._hass.loop.create_future()
-        self._pending = (request_id, future)
+        self._pending = (request_id, future, signing_key)
         try:
-            payload = {"request_id": request_id, "sent_at": time(), "action": action}
+            sent_at = time()
+            payload = {"request_id": request_id, "sent_at": sent_at, "action": action}
             if slug is not None:
                 payload["slug"] = slug
+            if signing_key is not None:
+                signed_at = int(sent_at)
+                payload["sent_at"] = signed_at
+                payload["signature"] = _signature(
+                    signing_key, self._device_id, request_id, signed_at, action, slug
+                )
             async with asyncio.timeout(_COMMAND_TIMEOUT):
                 await mqtt.async_publish(
                     self._hass,
