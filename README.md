@@ -109,7 +109,7 @@ On Windows, use `py -3.14` in place of `python`. The first command gives the sav
 
 Start the bridge with `--register-with-booth` again whenever you change its listen address, port, or HTTPS hostname so the saved URL follows the change.
 
-On KaraBooth builds that support Home Assistant pairing retrieval, use `karabooth-cli home-assistant status` for the same connection details or add `--include-token` to show the token. The corresponding authenticated owner-only loopback API is `GET /v1/home-assistant` with optional `?includeToken=true`.
+KaraBooth Desktop **0.10.31** uses the companion `pairing` commands above. Its installed `karabooth-cli.exe` returns `Unknown command` for `home-assistant status`. The desktop command and authenticated loopback API are tracked in [KaraBooth PR #33](https://github.com/thepropervolume/proper-karaoke-booth/pull/33).
 
 ### Enable the optional Singer Screen camera
 
