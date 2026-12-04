@@ -77,10 +77,12 @@ class MQTTBridge:
         ca_file: Path | None,
         plain: bool,
         share_playback_details: bool,
+        read_only: bool = False,
     ) -> None:
         self.bridge = bridge
         self.prefix = f"karabooth/v1/{device_id}"
         self.share_playback_details = share_playback_details
+        self.read_only = read_only
         self.closed = threading.Event()
         self.connected = threading.Event()
         self.refresh = threading.Event()
@@ -114,7 +116,8 @@ class MQTTBridge:
     def __enter__(self) -> Self:
         self.client.loop_start()
         self.status_worker.start()
-        self.command_worker.start()
+        if not self.read_only:
+            self.command_worker.start()
         return self
 
     def __exit__(self, *_args) -> None:
@@ -135,7 +138,8 @@ class MQTTBridge:
         self.client.loop_stop()
         self.status_worker.join(timeout=1)
         # Give a mutation already handed to the desktop a chance to settle.
-        self.command_worker.join(timeout=10)
+        if not self.read_only:
+            self.command_worker.join(timeout=10)
 
     def _topic(self, suffix: str) -> str:
         return f"{self.prefix}/{suffix}"
@@ -149,12 +153,10 @@ class MQTTBridge:
         # Forward the publish's original retain flag and omit retained messages
         # on subscribe, including writes left behind by a prior command client.
         options = SubscribeOptions(qos=1, retainAsPublished=True, retainHandling=2)
-        client.subscribe(
-            [
-                (self._topic("room/command"), options),
-                (self._topic("request/status"), options),
-            ]
-        )
+        subscriptions = [(self._topic("request/status"), options)]
+        if not self.read_only:
+            subscriptions.append((self._topic("room/command"), options))
+        client.subscribe(subscriptions)
         self.generation += 1
         client.publish(self._topic("availability"), "online", qos=1, retain=True)
         self.connected.set()
@@ -170,7 +172,11 @@ class MQTTBridge:
             if message.payload == b"{}":
                 self.refresh.set()
             return
-        if message.topic != self._topic("room/command") or len(message.payload) > 256:
+        if (
+            self.read_only
+            or message.topic != self._topic("room/command")
+            or len(message.payload) > 256
+        ):
             return
         try:
             payload = json.loads(message.payload)
@@ -218,6 +224,16 @@ class MQTTBridge:
                 continue
             if not self._is_current(generation):
                 continue
+            if self.read_only and isinstance(room := status.get("room"), dict):
+                status = {
+                    **status,
+                    "room": {
+                        **room,
+                        "available": False,
+                        "join_url": None,
+                        "slug": None,
+                    },
+                }
             playback = status.get("playback")
             if isinstance(playback, dict) and not self.share_playback_details:
                 status = {

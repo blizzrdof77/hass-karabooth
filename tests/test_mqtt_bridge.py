@@ -9,6 +9,7 @@ import time
 from collections import deque
 from contextlib import contextmanager
 from threading import Condition, Event
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -24,6 +25,7 @@ class LiveBooth:
         self.active = False
 
     def status(self):
+        slug = "karaoke-night" if self.active else None
         return {
             "api_version": 1,
             "device_id": self.device_id,
@@ -32,8 +34,10 @@ class LiveBooth:
             "room": {
                 "available": True,
                 "state": "online" if self.active else "stopped",
-                "join_url": None,
-                "slug": None,
+                "join_url": f"https://queue.thepropervolume.com/{slug}"
+                if slug
+                else None,
+                "slug": slug,
             },
             "queue": {"queued": 2, "pending": 0, "truncated": False},
             "playback": {
@@ -59,7 +63,7 @@ def command(request_id=None, *, action="start", sent_at=None):
 
 
 @contextmanager
-def broker(path, prefix):
+def broker(path, prefix, *, scoped=True):
     server = shutil.which("mosquitto")
     passwd = shutil.which("mosquitto_passwd")
     openssl = shutil.which("openssl")
@@ -122,11 +126,12 @@ topic write {prefix}/room/command
         capture_output=True,
     )
     config = path / "broker.conf"
+    acl_setting = f"acl_file {acl}" if scoped else ""
     config.write_text(f"""
 listener {port} 127.0.0.1
 allow_anonymous false
 password_file {password_file}
-acl_file {acl}
+{acl_setting}
 persistence false
 certfile {cert}
 keyfile {key}
@@ -290,6 +295,79 @@ def test_mqtt_status_room_writes_and_reconnect_safety(tmp_path):
             )
         wait_for("availability", lambda payload: payload == b"offline")
         wait_for("status", lambda payload: payload == b"")
+
+
+@pytest.mark.enable_socket
+def test_mqtt_read_only_masks_room_controls_and_ignores_writes(tmp_path, monkeypatch):
+    device_id = str(uuid4())
+    prefix = f"karabooth/v1/{device_id}"
+    booth = LiveBooth(device_id)
+    booth.active = True
+    with (
+        broker(tmp_path, prefix, scoped=False) as (port, cert),
+        observer(port, cert, prefix) as (ha, wait_for),
+    ):
+        bridge = MQTTBridge(
+            booth,
+            device_id,
+            host="127.0.0.1",
+            port=port,
+            username="booth",
+            password="synthetic-fixture",
+            ca_file=cert,
+            plain=False,
+            share_playback_details=False,
+            read_only=True,
+        )
+        subscribe = bridge.client.subscribe
+        subscriptions = []
+
+        def record_subscriptions(topics):
+            subscriptions.extend(topic for topic, _options in topics)
+            return subscribe(topics)
+
+        monkeypatch.setattr(bridge.client, "subscribe", record_subscriptions)
+        with bridge:
+            wait_for("availability", lambda payload: payload == b"online")
+            status = json.loads(wait_for("status")[0])
+            assert subscriptions == [f"{prefix}/request/status"]
+            assert not bridge.command_worker.is_alive()
+            assert status["room"] == {
+                "available": False,
+                "state": "online",
+                "join_url": None,
+                "slug": None,
+            }
+            assert status["playback"] == {
+                "status": "playing",
+                "title": None,
+                "artist": None,
+                "singer": None,
+            }
+
+            work = command(action="stop")
+            publish(ha, prefix, "room/command", work)
+            bridge._on_message(
+                bridge.client,
+                None,
+                SimpleNamespace(
+                    retain=False,
+                    topic=f"{prefix}/room/command",
+                    payload=json.dumps(work).encode(),
+                ),
+            )
+            publish(ha, prefix, "request/status", {})
+            confirmed = json.loads(
+                wait_for(
+                    "status",
+                    lambda data: (
+                        json.loads(data)["published_at"] > status["published_at"]
+                    ),
+                )[0]
+            )
+            assert confirmed["room"] == status["room"]
+            assert bridge.pending.empty()
+            assert booth.actions == []
 
 
 @pytest.fixture

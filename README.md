@@ -34,7 +34,7 @@ The `init` command displays the bridge token used for HTTP pairing. The pairing 
 
 ### Connect over MQTT
 
-1. Set up Home Assistant's built-in **MQTT** integration and connect it to your MQTT 5 broker. Give the KaraBooth bridge its own broker username and enforce the topic permissions below. [Home Assistant MQTT setup](https://www.home-assistant.io/integrations/mqtt/)
+1. Set up Home Assistant's built-in **MQTT** integration and connect it to your MQTT 5 broker. Give the KaraBooth bridge its own broker username. For Live Queue control, enforce the topic permissions below. For discovery and status only, use read-only mode. [Home Assistant MQTT setup](https://www.home-assistant.io/integrations/mqtt/)
 2. On the KaraBooth computer, install the optional MQTT package in the Python environment that runs the bridge, then start it. Replace the config path with the file created above and use the broker hostname on its TLS certificate.
 
    ```sh
@@ -49,6 +49,12 @@ The `init` command displays the bridge token used for HTTP pairing. The pairing 
 
 MQTT state and availability are retained. State refresh requests and Live Queue commands and replies are sent without retention. Keep both machines' clocks synchronized for Live Queue commands. The bridge omits song titles, artists, and singer names from MQTT by default. Add `--mqtt-share-playback-details` if you want those details stored temporarily by your broker. MQTT carries show state and Live Queue commands, while Singer Screen stills use the authenticated bridge URL and the QR image is generated in Home Assistant.
 
+#### Read-only MQTT
+
+Add `--mqtt-read-only` to the bridge serve command to discover KaraBooth and monitor its status. Home Assistant can refresh the status. The Live Queue switch and action buttons will show as unavailable. The bridge also omits the room link and code in this mode, so the MQTT connection won't populate the Live Queue QR camera.
+
+Use read-only mode on a trusted broker when per-topic permissions are unavailable. Other clients on an unrestricted broker may read or replace published status. Leave song, artist, and singer sharing off when other broker users should not see those details.
+
 #### Broker topic permissions
 
 Apply these permissions for the exact device ID printed by the bridge. The paths below are relative to `karabooth/v1/<device-id>/`.
@@ -61,7 +67,7 @@ Apply these permissions for the exact device ID printed by the bridge. The paths
 | `room/command` | Read | Write |
 | `room/reply` | Write | Read |
 
-Give only the bridge and Home Assistant these permissions. Verify enforcement on your broker before using Live Queue controls. The Home Assistant Mosquitto app has a reported issue with ACL enforcement on 7.1.3. Use a broker with enforced ACLs, such as standalone Mosquitto, or use the authenticated HTTP connection below. For a same-host or tunneled broker, `--mqtt-plain --mqtt-broker 127.0.0.1 --mqtt-port 1883` explicitly uses unencrypted local MQTT. [Mosquitto permissions](https://mosquitto.org/man/mosquitto-conf-5.html) · [Mosquitto app ACL issue](https://github.com/home-assistant/app-mosquitto/issues/5)
+Give only the bridge and Home Assistant these permissions. Read-only mode needs only the first three topic permissions. Verify enforcement on your broker before using Live Queue controls. The Home Assistant Mosquitto app has a reported issue with ACL enforcement on 7.1.3. Use read-only mode, a broker with enforced ACLs, or the authenticated HTTP connection below. For a same-host or tunneled broker, `--mqtt-plain --mqtt-broker 127.0.0.1 --mqtt-port 1883` explicitly uses unencrypted local MQTT. [Mosquitto permissions](https://mosquitto.org/man/mosquitto-conf-5.html) · [Mosquitto app ACL issue](https://github.com/home-assistant/app-mosquitto/issues/5)
 
 ### Connect over HTTP
 

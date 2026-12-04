@@ -726,6 +726,7 @@ def _mqtt_context(args, bridge: Bridge, parser: argparse.ArgumentParser):
                 args.mqtt_ca,
                 args.mqtt_password_file,
                 args.mqtt_plain,
+                args.mqtt_read_only,
                 args.mqtt_share_playback_details,
             )
         ):
@@ -764,6 +765,7 @@ def _mqtt_context(args, bridge: Bridge, parser: argparse.ArgumentParser):
         ca_file=args.mqtt_ca,
         plain=args.mqtt_plain,
         share_playback_details=args.mqtt_share_playback_details,
+        read_only=args.mqtt_read_only,
     )
 
 
@@ -837,6 +839,11 @@ def main() -> None:
         "--mqtt-share-playback-details",
         action="store_true",
         help="include title, artist and singer in retained MQTT status",
+    )
+    serve.add_argument(
+        "--mqtt-read-only",
+        action="store_true",
+        help="publish MQTT discovery and status without remote room control",
     )
     serve.add_argument(
         "--screen-url",
