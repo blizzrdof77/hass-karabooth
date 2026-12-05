@@ -24,6 +24,7 @@ from custom_components.karabooth.api import (
     parse_status,
 )
 from custom_components.karabooth.const import (
+    CONF_CONTROL_KEY,
     CONF_DEVICE_ID,
     CONF_ENDPOINT,
     CONF_SHOW_MEDIA_DETAILS,
@@ -37,6 +38,7 @@ DEVICE = "0df0bafc-92ee-4f54-82ed-cdb628370bbd"
 SECOND_DEVICE = "859911ee-0163-410d-925a-b65c2e48f572"
 INITIAL_TOKEN = "a" * 43
 REPLACEMENT_TOKEN = "b" * 43
+CONTROL_KEY = "c" * 43
 ENDPOINT = "https://booth.example"
 OFFLINE = KaraBoothStatus(DEVICE, None, False, None, None, None, False)
 ZEROCONF_SERVICE = "_karabooth._tcp.local."
@@ -272,7 +274,11 @@ async def test_mqtt_discovery_needs_confirmation_and_fresh_state(
 ) -> None:
     """MQTT discovers the configured bridge without needing an HTTP secret."""
     MockConfigEntry(domain="mqtt").add_to_hass(hass)
-    validate = AsyncMock(side_effect=KaraBoothConnectionError())
+    monkeypatch.setattr(
+        "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_read_mqtt_status",
+        AsyncMock(return_value=OFFLINE),
+    )
+    validate = AsyncMock(return_value=OFFLINE, side_effect=KaraBoothConnectionError())
     monkeypatch.setattr(
         "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_validate_mqtt",
         validate,
@@ -284,7 +290,7 @@ async def test_mqtt_discovery_needs_confirmation_and_fresh_state(
     )
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "mqtt_discovery_confirm"
-    assert result["description_placeholders"] == {"device_id": DEVICE}
+    assert result["description_placeholders"] == {"name": f"KaraBooth ({DEVICE[:8]})"}
     assert result["data_schema"] is None
     validate.assert_not_awaited()
     get_status.assert_not_awaited()
@@ -307,6 +313,51 @@ async def test_mqtt_discovery_needs_confirmation_and_fresh_state(
     )
     assert duplicate["type"] is FlowResultType.ABORT
     assert duplicate["reason"] == "already_configured"
+
+
+async def test_two_mqtt_bridges_keep_separate_discovery_names_and_keys(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    get_status: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Named discovery flows, config entries, and optional keys are per UUID."""
+    MockConfigEntry(domain="mqtt").add_to_hass(hass)
+    statuses = {
+        DEVICE: replace(OFFLINE, device_name="KaraBooth on Living Room", control_key_required=True),
+        SECOND_DEVICE: replace(OFFLINE, device_id=SECOND_DEVICE, device_name="KaraBooth on Loft"),
+    }
+    monkeypatch.setattr(
+        "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_read_mqtt_status",
+        AsyncMock(side_effect=statuses.__getitem__),
+    )
+    flow = hass.config_entries.flow
+    first = await flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_MQTT}, data=mqtt_discovery_info()
+    )
+    second = await flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_MQTT},
+        data=mqtt_discovery_info(SECOND_DEVICE),
+    )
+    assert first["description_placeholders"] == {"name": statuses[DEVICE].device_name}
+    assert second["description_placeholders"] == {"name": statuses[SECOND_DEVICE].device_name}
+    assert (
+        first["data_schema"].schema[CONF_CONTROL_KEY].serialize()["selector"]["text"]["type"]
+        == "password"
+    )
+    assert second["data_schema"] is None
+    invalid = await flow.async_configure(first["flow_id"], {CONF_CONTROL_KEY: "short"})
+    assert invalid["errors"] == {CONF_CONTROL_KEY: "invalid_control_key"}
+    first = await flow.async_configure(first["flow_id"], {CONF_CONTROL_KEY: CONTROL_KEY})
+    second = await flow.async_configure(second["flow_id"], {})
+    assert first["result"].unique_id == DEVICE
+    assert first["result"].title == statuses[DEVICE].device_name
+    assert first["result"].options[CONF_CONTROL_KEY] == CONTROL_KEY
+    assert second["result"].unique_id == SECOND_DEVICE
+    assert second["result"].title == statuses[SECOND_DEVICE].device_name
+    assert CONF_CONTROL_KEY not in second["result"].options
+    get_status.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -431,7 +482,7 @@ async def test_switch_transport_keeps_the_same_device(
     )
     entry.add_to_hass(hass)
     MockConfigEntry(domain="mqtt").add_to_hass(hass)
-    validate = AsyncMock()
+    validate = AsyncMock(return_value=OFFLINE)
     monkeypatch.setattr(
         "custom_components.karabooth.config_flow.KaraBoothConfigFlow._async_validate_mqtt",
         validate,
@@ -483,6 +534,49 @@ async def test_media_privacy_option_preserves_qr_and_room_choices(
         "qr_destination": "https://example.com/",
         CONF_SHOW_MEDIA_DETAILS: True,
     }
+
+
+async def test_mqtt_control_key_can_be_changed_and_removed_in_options(
+    hass: HomeAssistant,
+    enable_custom_integrations: None,
+    get_status: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Update the key without displaying or discarding other options."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_TRANSPORT: TRANSPORT_MQTT},
+        options={"room_code": "favorite-room", CONF_CONTROL_KEY: CONTROL_KEY},
+        unique_id=DEVICE,
+    )
+    entry.add_to_hass(hass)
+    reload = AsyncMock()
+    monkeypatch.setattr(hass.config_entries, "async_reload", reload)
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    fields = form["data_schema"].schema
+    key_field = next(field for field in fields if field.schema == CONF_CONTROL_KEY)
+    assert not key_field.description
+    replacement = "d" * 43
+    await hass.config_entries.options.async_configure(
+        form["flow_id"], {CONF_CONTROL_KEY: replacement, CONF_SHOW_MEDIA_DETAILS: True}
+    )
+    await hass.async_block_till_done()
+    assert dict(entry.options) == {
+        "room_code": "favorite-room",
+        CONF_CONTROL_KEY: replacement,
+        CONF_SHOW_MEDIA_DETAILS: True,
+    }
+    reload.assert_awaited_once_with(entry.entry_id)
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        form["flow_id"], {"remove_control_key": True, CONF_SHOW_MEDIA_DETAILS: True}
+    )
+    await hass.async_block_till_done()
+    assert CONF_CONTROL_KEY not in entry.options
+    assert entry.options["room_code"] == "favorite-room"
+    assert reload.await_count == 2
 
 
 @pytest.mark.parametrize(

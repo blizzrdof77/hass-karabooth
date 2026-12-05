@@ -1,6 +1,7 @@
 """Test KaraBooth against Home Assistant's MQTT subscriptions and publisher."""
 
 import asyncio
+import hmac
 import json
 from time import time
 from uuid import UUID
@@ -24,14 +25,18 @@ async def mqtt_broker(hass: HomeAssistant, mqtt_mock):
     try:
         yield mqtt_mock
     finally:
+        # The mocked Paho socket never reports a disconnect.
+        client = mqtt_mock.return_value
+        client.connected = mqtt_mock.connected = False
         mqtt_entry = hass.config_entries.async_entries(mqtt.DOMAIN)[0]
         await hass.config_entries.async_unload(mqtt_entry.entry_id)
-        # The test Paho mock does not deliver the socket-close callback.
-        if timer := mqtt_mock.return_value._misc_timer:
+        if timer := client._misc_timer:
             timer.cancel()
 
 
-def wire_status(published_at: float, *, desktop_online: bool = True) -> str:
+def wire_status(
+    published_at: float, *, desktop_online: bool = True, control_key_required: bool = False
+) -> str:
     """Publish only the explicit bridge projection."""
     return json.dumps(
         {
@@ -52,6 +57,7 @@ def wire_status(published_at: float, *, desktop_online: bool = True) -> str:
             else None,
             "playback": None,
             "screen_configured": True,
+            "control_key_required": control_key_required,
             "published_at": published_at,
         }
     )
@@ -147,4 +153,57 @@ async def test_correlated_nonretained_commands_and_optional_refresh(
     finally:
         client.async_close()
         if not task.done():
+            await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_native_mqtt_requires_key_and_verifies_signed_replies(
+    hass: HomeAssistant, mqtt_broker
+) -> None:
+    """Native publishers keep status available and verify scoped command receipts."""
+    key = "k" * 43
+    reader = KaraBoothMqttClient(hass, DEVICE)
+    controller = KaraBoothMqttClient(hass, DEVICE, control_key=key)
+    await reader.async_start()
+    await controller.async_start()
+    await hass.async_block_till_done()
+    async_fire_mqtt_message(hass, TOPIC + "availability", "online", 1)
+    async_fire_mqtt_message(
+        hass, TOPIC + "status", wire_status(time(), control_key_required=True), 1
+    )
+
+    task = None
+    try:
+        read_status = await reader.async_get_status()
+        assert read_status.host_online and read_status.room and not read_status.room.available
+        with pytest.raises(KaraBoothActionError):
+            await reader.async_set_room("stop")
+        mqtt_broker.async_publish.assert_not_called()
+
+        task = asyncio.create_task(controller.async_set_room("stop"))
+        await hass.async_block_till_done()
+        topic, body, qos, retain = mqtt_broker.async_publish.call_args.args
+        assert (topic, qos, retain) == (TOPIC + "room/command", 1, False)
+        command = json.loads(body)
+        request_id = command["request_id"]
+        sent_at = command["sent_at"]
+        assert type(sent_at) is int
+        signed_command = f'["{DEVICE}","{request_id}",{sent_at},"stop",null]'
+        assert command["signature"] == hmac.digest(
+            key.encode(), signed_command.encode(), "sha256"
+        ).hex()
+
+        receipt = {"request_id": request_id, "accepted": True}
+        async_fire_mqtt_message(hass, TOPIC + "room/reply", json.dumps(receipt), 1)
+        receipt["signature"] = "0" * 64
+        async_fire_mqtt_message(hass, TOPIC + "room/reply", json.dumps(receipt), 1)
+        await hass.async_block_till_done()
+        assert not task.done()
+        signed_reply = f'["{DEVICE}","{request_id}",null]'
+        receipt["signature"] = hmac.digest(key.encode(), signed_reply.encode(), "sha256").hex()
+        async_fire_mqtt_message(hass, TOPIC + "room/reply", json.dumps(receipt), 1)
+        await task
+    finally:
+        reader.async_close()
+        controller.async_close()
+        if task and not task.done():
             await asyncio.gather(task, return_exceptions=True)

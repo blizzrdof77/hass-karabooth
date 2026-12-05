@@ -6,6 +6,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "karabooth"
 NAME = "KaraBooth"
+CONF_CONTROL_KEY = "control_key"
 CONF_ENDPOINT = "endpoint"
 CONF_TOKEN = "token"
 CONF_TRANSPORT = "transport"

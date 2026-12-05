@@ -31,7 +31,8 @@ jobs:
           install -m 755 /usr/sbin/mosquitto "$fixture_bin/mosquitto"
           echo "$fixture_bin" >> "$GITHUB_PATH"
       - run: python -m pip install --group test
-      - run: python -m pytest
+      # Home Assistant must install its compatibility aliases before pytest loads plugins.
+      - run: python -c "import homeassistant; import pytest; raise SystemExit(pytest.main())"
 
   hassfest:
     name: Manifest validation

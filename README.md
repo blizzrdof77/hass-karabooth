@@ -5,10 +5,17 @@ KaraBooth appears in **Settings → Devices & services** as its own integration,
 ## Requirements
 
 - Home Assistant Core 2026.11.3 or later.
-- KaraBooth Desktop 0.10.31 or later with **Preferences → Local API and CLI** enabled. KaraBooth must be running for live data and controls. [KaraBooth downloads](https://release.thepropervolume.com/booth/) · [Desktop CLI guide](https://github.com/thepropervolume/proper-karaoke-booth/blob/main/docs/local-control-api.md)
-- Python 3.14.2 or later and `karabooth-cli` on the computer running KaraBooth. Run the bridge as the same OS user that runs KaraBooth.
+- KaraBooth Desktop must be running for live data and controls. [KaraBooth downloads](https://release.thepropervolume.com/booth/)
+
+## Connect from KaraBooth Desktop
+
+If KaraBooth has **Preferences → Home Assistant**, enable MQTT there and connect KaraBooth to the broker configured in Home Assistant's built-in MQTT integration. Keep MQTT discovery enabled in Home Assistant. Open **Settings → Devices & services → Discovered**, select the entry named for your KaraBooth installation, and confirm. MQTT setup uses the broker connection, so leave the Bridge URL and Bridge token blank. If you installed the KaraBooth extension while Home Assistant's MQTT integration was already running, reload MQTT to register KaraBooth's discovery topic.
+
+To enable Live Queue control, enable it in KaraBooth's Home Assistant preferences and copy the installation's control key. Enter it when confirming discovery or under the KaraBooth integration's **Configure** options. Leave the key blank to pair for monitoring. The desktop control key authenticates commands over MQTT. The separate Bridge URL and Bridge token are for the companion's HTTPS API and optional Singer Screen camera.
 
 ## Run the bridge on the KaraBooth computer
+
+The standalone Python companion provides the HTTPS API, Singer Screen snapshots, and an MQTT alternative for versions of KaraBooth without Home Assistant preferences. It requires Python 3.14.2 or later and KaraBooth Desktop 0.10.31 or later with **Preferences → Local API and CLI** enabled. Run `karabooth-cli` and the bridge as the same OS user that runs KaraBooth. [Desktop CLI guide](https://github.com/thepropervolume/proper-karaoke-booth/blob/main/docs/local-control-api.md)
 
 From this repository, create a pairing configuration in an owner-controlled directory on the KaraBooth computer.
 

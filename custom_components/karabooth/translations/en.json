@@ -1,5 +1,6 @@
 {
   "config": {
+    "flow_title": "{name}",
     "step": {
       "user": {
         "title": "Choose how to connect to KaraBooth",
@@ -43,7 +44,12 @@
         "data": {
           "device_id": "Bridge device ID",
           "endpoint": "Singer Screen bridge URL (optional)",
-          "token": "Singer Screen bridge token (optional)"
+          "token": "Singer Screen bridge token (optional)",
+          "control_key": "Live Queue control key (optional)",
+          "remove_control_key": "Remove the saved control key"
+        },
+        "data_description": {
+          "control_key": "Copy this key from KaraBooth's Home Assistant settings to enable Live Queue controls. Leave blank to keep any saved key."
         }
       },
       "mqtt_setup": {
@@ -55,7 +61,13 @@
       },
       "mqtt_discovery_confirm": {
         "title": "Connect to the KaraBooth bridge found over MQTT",
-        "description": "Home Assistant found KaraBooth bridge {device_id} on your MQTT broker. Confirm to add it."
+        "description": "Home Assistant found {name} on your MQTT broker. Confirm to add it.",
+        "data": {
+          "control_key": "Live Queue control key (optional)"
+        },
+        "data_description": {
+          "control_key": "Copy this key from KaraBooth's Home Assistant settings for Live Queue control, or leave blank to monitor status only."
+        }
       }
     },
     "error": {
@@ -65,6 +77,7 @@
       "invalid_response": "The bridge returned an unsupported or invalid response.",
       "invalid_token": "Enter the URL-safe bearer token from the bridge.",
       "invalid_device_id": "Enter the bridge device ID as shown by the KaraBooth bridge.",
+      "invalid_control_key": "Enter the 43-character control key shown in KaraBooth.",
       "mqtt_not_configured": "Set up Home Assistant's MQTT integration before pairing the bridge.",
       "mqtt_cannot_connect": "No fresh KaraBooth status was available on MQTT or the optional Singer Screen endpoint could not connect.",
       "camera_wrong_device": "The Singer Screen endpoint did not identify the same KaraBooth bridge.",
@@ -82,12 +95,20 @@
   "options": {
     "step": {
       "init": {
-        "title": "Playback details",
+        "title": "KaraBooth options",
         "description": "Home Assistant dashboards and automations can use the song title and artist when this is enabled.",
         "data": {
-          "show_media_details": "Show song title and artist on the media player"
+          "show_media_details": "Show song title and artist on the media player",
+          "control_key": "Live Queue control key",
+          "remove_control_key": "Remove the saved control key"
+        },
+        "data_description": {
+          "control_key": "Copy the key from KaraBooth's Home Assistant settings. Leave blank to keep any saved key."
         }
       }
+    },
+    "error": {
+      "invalid_control_key": "Enter the 43-character control key shown in KaraBooth."
     }
   },
   "entity": {

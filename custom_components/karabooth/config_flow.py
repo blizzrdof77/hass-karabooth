@@ -1,5 +1,6 @@
 """Set up or reconnect a KaraBooth bridge from the Home Assistant UI."""
 
+import asyncio
 import hmac
 import re
 from collections.abc import Mapping
@@ -15,6 +16,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -32,11 +34,14 @@ from .api import (
     KaraBoothClient,
     KaraBoothError,
     KaraBoothProtocolError,
+    KaraBoothStatus,
     normalize_endpoint,
     valid_bridge_id,
+    valid_control_key,
     valid_token,
 )
 from .const import (
+    CONF_CONTROL_KEY,
     CONF_DEVICE_ID,
     CONF_ENDPOINT,
     CONF_SHOW_MEDIA_DETAILS,
@@ -50,6 +55,29 @@ from .const import (
 
 _ZEROCONF_SERVICE = "_karabooth._tcp.local."
 _MQTT_SETUP_URL = "https://my.home-assistant.io/redirect/config_flow_start/?domain=mqtt"
+_MQTT_DISCOVERY_STATUS_TIMEOUT = 2.0
+_REMOVE_CONTROL_KEY = "remove_control_key"
+
+
+def _control_key_fields(
+    saved_key: str | None = None,
+) -> dict[vol.Optional, TextSelector | BooleanSelector]:
+    """Request a secret without showing its current value in the form."""
+    fields: dict[vol.Optional, TextSelector | BooleanSelector] = {
+        vol.Optional(CONF_CONTROL_KEY): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        )
+    }
+    if saved_key:
+        fields[vol.Optional(_REMOVE_CONTROL_KEY, default=False)] = BooleanSelector()
+    return fields
+
+
+def _update_control_key(options: dict[str, Any], user_input: dict[str, Any]) -> None:
+    if key := user_input.get(CONF_CONTROL_KEY):
+        options[CONF_CONTROL_KEY] = key
+    elif user_input.get(_REMOVE_CONTROL_KEY):
+        options.pop(CONF_CONTROL_KEY, None)
 
 
 class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -60,6 +88,7 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         self._discovered_endpoint: str | None = None
         self._discovery_proof: str | None = None
+        self._mqtt_discovery_requires_key = False
 
     @staticmethod
     @callback
@@ -169,14 +198,22 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
         return None
 
     async def _async_finish_pairing(
-        self, device_id: str, data: dict[str, Any], entry: ConfigEntry | None
+        self,
+        device_id: str,
+        data: dict[str, Any],
+        entry: ConfigEntry | None,
+        *,
+        name: str | None = None,
+        options: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
         await self.async_set_unique_id(device_id)
         if entry is not None:
             self._abort_if_unique_id_mismatch(reason="wrong_device")
-            return self.async_update_reload_and_abort(entry, data=data)
+            return self.async_update_reload_and_abort(
+                entry, data=data, options=entry.options if options is None else options
+            )
         self._abort_if_unique_id_configured()
-        return self.async_create_entry(title=NAME, data=data)
+        return self.async_create_entry(title=name or NAME, data=data, options=options)
 
     async def _async_connection_step(
         self,
@@ -219,6 +256,7 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
                             status.device_id,
                             {CONF_ENDPOINT: endpoint, CONF_TOKEN: token},
                             entry,
+                            name=status.device_name,
                         )
 
         fields: dict[vol.Required, TextSelector] = {}
@@ -274,12 +312,16 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
 
         errors: dict[str, str] = {}
         entry = self._reconfigure_entry()
+        saved_key = entry.options.get(CONF_CONTROL_KEY) if entry is not None else None
         if user_input is not None:
             device_id = user_input.get(CONF_DEVICE_ID, "")
             if not valid_bridge_id(device_id):
                 errors[CONF_DEVICE_ID] = "invalid_device_id"
             endpoint = user_input.get(CONF_ENDPOINT, "")
             token = user_input.get(CONF_TOKEN, "")
+            new_key = user_input.get(CONF_CONTROL_KEY, "")
+            if new_key and not valid_control_key(new_key):
+                errors[CONF_CONTROL_KEY] = "invalid_control_key"
             if endpoint or token:
                 try:
                     endpoint = normalize_endpoint(endpoint)
@@ -288,13 +330,22 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
                 if not valid_token(token):
                     errors[CONF_TOKEN] = "invalid_token"
             if not errors:
-                if error := await self._async_mqtt_error(device_id, endpoint, token):
+                status, error = await self._async_mqtt_status(device_id, endpoint, token)
+                if error:
                     errors["base"] = error
                 else:
                     data = {CONF_TRANSPORT: TRANSPORT_MQTT}
                     if endpoint:
                         data.update({CONF_ENDPOINT: endpoint, CONF_TOKEN: token})
-                    return await self._async_finish_pairing(device_id, data, entry)
+                    options = dict(entry.options) if entry is not None else {}
+                    _update_control_key(options, user_input)
+                    return await self._async_finish_pairing(
+                        device_id,
+                        data,
+                        entry,
+                        name=status.device_name if status else None,
+                        options=options,
+                    )
 
         previous = user_input or (entry.data if entry is not None else {})
         fields = {
@@ -313,6 +364,7 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_TOKEN): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.PASSWORD)
             ),
+            **_control_key_fields(saved_key),
         }
         return self.async_show_form(
             step_id="mqtt", data_schema=vol.Schema(fields), errors=errors
@@ -338,7 +390,7 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_mqtt_discovery(
         self, discovery_info: MqttServiceInfo
     ) -> ConfigFlowResult:
-        """Offer a bridge using only its canonical availability topic and ID."""
+        """Use availability to find a bridge, then look for its optional name."""
         parts = discovery_info.topic.split("/")
         if (
             len(parts) != 4
@@ -351,7 +403,15 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
 
         await self.async_set_unique_id(device_id)
         self._abort_if_unique_id_configured()
-        self.context["title_placeholders"] = {"name": NAME}
+        name = None
+        try:
+            async with asyncio.timeout(_MQTT_DISCOVERY_STATUS_TIMEOUT):
+                status = await self._async_read_mqtt_status(device_id)
+                name = status.device_name
+                self._mqtt_discovery_requires_key = status.control_key_required
+        except (KaraBoothError, TimeoutError):
+            pass
+        self.context["title_placeholders"] = {"name": name or f"{NAME} ({device_id[:8]})"}
         return await self.async_step_mqtt_discovery_confirm()
 
     async def async_step_mqtt_discovery_confirm(
@@ -363,48 +423,54 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_abort(reason="invalid_discovery_info")
         errors = {}
         if user_input is not None:
-            if error := await self._async_mqtt_error(device_id, "", ""):
-                errors["base"] = error
+            key = user_input.get(CONF_CONTROL_KEY, "")
+            if key and not valid_control_key(key):
+                errors[CONF_CONTROL_KEY] = "invalid_control_key"
             else:
-                return await self._async_finish_pairing(
-                    device_id, {CONF_TRANSPORT: TRANSPORT_MQTT}, None
-                )
+                status, error = await self._async_mqtt_status(device_id, "", "")
+                if error:
+                    errors["base"] = error
+                else:
+                    return await self._async_finish_pairing(
+                        device_id,
+                        {CONF_TRANSPORT: TRANSPORT_MQTT},
+                        None,
+                        name=status.device_name if status else None,
+                        options={CONF_CONTROL_KEY: key} if key else None,
+                    )
+        fields = None
+        if self._mqtt_discovery_requires_key:
+            fields = vol.Schema(_control_key_fields())
         return self.async_show_form(
             step_id="mqtt_discovery_confirm",
             errors=errors,
-            description_placeholders={"device_id": device_id},
+            data_schema=fields,
+            description_placeholders={"name": self.context["title_placeholders"]["name"]},
         )
 
-    async def _async_mqtt_error(
+    async def _async_mqtt_status(
         self, device_id: str, endpoint: str, token: str
-    ) -> str | None:
+    ) -> tuple[KaraBoothStatus | None, str | None]:
         """Validate the selected bridge and translate its connection failures."""
         from .mqtt_transport import KaraBoothMqttNotConfigured
 
         if not self.hass.config_entries.async_entries("mqtt"):
-            return "mqtt_not_configured"
+            return None, "mqtt_not_configured"
         try:
-            await self._async_validate_mqtt(device_id, endpoint, token)
+            return await self._async_validate_mqtt(device_id, endpoint, token), None
         except KaraBoothAuthError:
-            return "invalid_auth"
+            return None, "invalid_auth"
         except KaraBoothProtocolError:
-            return "camera_wrong_device"
+            return None, "camera_wrong_device"
         except KaraBoothMqttNotConfigured:
-            return "mqtt_not_configured"
+            return None, "mqtt_not_configured"
         except KaraBoothError:
-            return "mqtt_cannot_connect"
-        return None
+            return None, "mqtt_cannot_connect"
 
     async def _async_validate_mqtt(
         self, device_id: str, endpoint: str, token: str
-    ) -> None:
-        from .mqtt_transport import KaraBoothMqttClient
-
-        mqtt_client = KaraBoothMqttClient(self.hass, device_id)
-        try:
-            await mqtt_client.async_pair()
-        finally:
-            mqtt_client.async_close()
+    ) -> KaraBoothStatus:
+        status = await self._async_read_mqtt_status(device_id)
         if endpoint:
             camera = KaraBoothClient(
                 async_get_clientsession(self.hass), endpoint, token
@@ -413,29 +479,49 @@ class KaraBoothConfigFlow(ConfigFlow, domain=DOMAIN):
                 raise KaraBoothProtocolError(
                     "Camera endpoint has a different bridge identity"
                 )
+        return status
+
+    async def _async_read_mqtt_status(self, device_id: str) -> KaraBoothStatus:
+        from .mqtt_transport import KaraBoothMqttClient
+
+        mqtt_client = KaraBoothMqttClient(self.hass, device_id)
+        try:
+            return await mqtt_client.async_pair()
+        finally:
+            mqtt_client.async_close()
 
 
-class KaraBoothOptionsFlow(OptionsFlow):
-    """Configure optional playback metadata in Home Assistant."""
+class KaraBoothOptionsFlow(OptionsFlowWithReload):
+    """Configure playback metadata and the optional MQTT control key."""
+
+    automatic_reload = False
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Store the opt-in and preserve the HA room and QR choices."""
+        """Store options and reload MQTT only when its control key changes."""
+        options = dict(self.config_entry.options)
+        saved_key = options.get(CONF_CONTROL_KEY)
+        is_mqtt = self.config_entry.data.get(CONF_TRANSPORT) == TRANSPORT_MQTT
+        fields: dict[vol.Marker, TextSelector | BooleanSelector] = {
+            vol.Required(
+                CONF_SHOW_MEDIA_DETAILS,
+                default=bool(options.get(CONF_SHOW_MEDIA_DETAILS)),
+            ): BooleanSelector(),
+        }
+        if is_mqtt:
+            fields.update(_control_key_fields(saved_key))
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(
-                title="", data={**self.config_entry.options, **user_input}
-            )
+            key = user_input.get(CONF_CONTROL_KEY)
+            if is_mqtt and key and not valid_control_key(key):
+                errors[CONF_CONTROL_KEY] = "invalid_control_key"
+            else:
+                options[CONF_SHOW_MEDIA_DETAILS] = user_input[CONF_SHOW_MEDIA_DETAILS]
+                if is_mqtt:
+                    _update_control_key(options, user_input)
+                    self.automatic_reload = saved_key != options.get(CONF_CONTROL_KEY)
+                return self.async_create_entry(title="", data=options)
         return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_SHOW_MEDIA_DETAILS,
-                        default=bool(
-                            self.config_entry.options.get(CONF_SHOW_MEDIA_DETAILS)
-                        ),
-                    ): BooleanSelector()
-                }
-            ),
+            step_id="init", data_schema=vol.Schema(fields), errors=errors
         )

@@ -7,6 +7,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import KaraBoothClient
 from .const import (
+    CONF_CONTROL_KEY,
     CONF_ENDPOINT,
     CONF_TOKEN,
     CONF_TRANSPORT,
@@ -48,7 +49,9 @@ async def _async_setup_mqtt(hass: HomeAssistant, entry: KaraBoothConfigEntry) ->
         else None
     )
     assert entry.unique_id is not None
-    client = KaraBoothMqttClient(hass, entry.unique_id, camera)
+    client = KaraBoothMqttClient(
+        hass, entry.unique_id, camera, control_key=entry.options.get(CONF_CONTROL_KEY)
+    )
     try:
         await client.async_start()
     except KaraBoothMqttNotConfigured:

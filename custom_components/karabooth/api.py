@@ -108,6 +108,8 @@ class KaraBoothStatus:
     queue: KaraBoothQueue | None
     playback: KaraBoothPlayback | None
     screen_configured: bool
+    device_name: str | None = None
+    control_key_required: bool = False
 
 
 class KaraBoothTransport(Protocol):
@@ -162,6 +164,28 @@ def valid_token(value: str) -> bool:
         isinstance(value, str)
         and re.fullmatch(r"[A-Za-z0-9_-]{32,256}", value) is not None
     )
+
+
+def valid_control_key(value: object) -> bool:
+    """Accept the desktop-generated MQTT control key."""
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"[A-Za-z0-9_-]{43}", value) is not None
+    )
+
+
+def _parse_device_name(value: object) -> str | None:
+    """Ignore malformed optional labels without discarding an otherwise valid status."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        return None
+    if any(ord(character) < 32 or ord(character) == 127 for character in value):
+        return None
+    try:
+        if len(value.encode("utf-8")) <= 128:
+            return value.strip() or None
+    except UnicodeEncodeError:
+        pass
+    return None
 
 
 def valid_room_code(value: str) -> bool:
@@ -276,6 +300,8 @@ def parse_status(value: object) -> KaraBoothStatus:
         queue_state,
         playback_state,
         _boolean(status.get("screen_configured")),
+        _parse_device_name(status.get("deviceName")),
+        _boolean(status.get("control_key_required", False)),
     )
 
 

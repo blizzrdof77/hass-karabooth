@@ -19,8 +19,9 @@ from bridge.karabooth_mqtt import MQTTBridge
 
 
 class LiveBooth:
-    def __init__(self, device_id):
+    def __init__(self, device_id, name=None):
         self.device_id = device_id
+        self.name = name
         self.actions = []
         self.active = False
 
@@ -29,6 +30,7 @@ class LiveBooth:
         return {
             "api_version": 1,
             "device_id": self.device_id,
+            "deviceName": self.name,
             "kara_booth_version": "0.10.31",
             "host_online": True,
             "room": {
@@ -375,7 +377,7 @@ def mqtt_bridge(tmp_path):
     """Run an isolated TLS broker with the actual desktop MQTT adapter."""
     device_id = str(uuid4())
     prefix = f"karabooth/v1/{device_id}"
-    booth = LiveBooth(device_id)
+    booth = LiveBooth(device_id, "KaraBooth on Studio PC")
     ha_config = tmp_path / "ha"
     ha_config.mkdir()
     (ha_config / "configuration.yaml").write_text("{}")
@@ -408,6 +410,8 @@ async def test_home_assistant_pairs_and_controls_a_real_broker(
     from homeassistant.components import mqtt as ha_mqtt
     from homeassistant.config_entries import SOURCE_MQTT, SOURCE_USER
     from homeassistant.data_entry_flow import FlowResultType
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
     from pytest_homeassistant.common import MockConfigEntry
 
     device_id, booth, port, cert, ha_config = mqtt_bridge
@@ -449,6 +453,7 @@ async def test_home_assistant_pairs_and_controls_a_real_broker(
             assert len(pending) == 1
             assert pending[0]["step_id"] == "mqtt_discovery_confirm"
             assert pending[0]["context"]["unique_id"] == device_id
+            assert pending[0]["context"]["title_placeholders"] == {"name": booth.name}
             setup = await flow.async_configure(pending[0]["flow_id"], {})
         else:
             setup = await flow.async_init("karabooth", context={"source": SOURCE_USER})
@@ -462,25 +467,33 @@ async def test_home_assistant_pairs_and_controls_a_real_broker(
             )
         assert setup["type"] is FlowResultType.CREATE_ENTRY
         installed = setup["result"]
+        assert installed.title == booth.name
         await hass.async_block_till_done()
+        device = dr.async_get(hass).async_get_device_by_identifier(
+            ("karabooth", device_id), installed.entry_id
+        )
+        assert device is not None and device.name == booth.name
+        registry = er.async_get(hass)
+        player_id = registry.async_get_entity_id("media_player", "karabooth", f"{device_id}_playback")
+        room_id = registry.async_get_entity_id("sensor", "karabooth", f"{device_id}_room_state")
+        switch_id = registry.async_get_entity_id("switch", "karabooth", f"{device_id}_live_queue")
+        assert player_id and room_id and switch_id
         async with asyncio.timeout(5):
-            while (
-                player := hass.states.get("media_player.karabooth_playback")
-            ) is None or player.state != "playing":
+            while (player := hass.states.get(player_id)) is None or player.state != "playing":
                 await asyncio.sleep(0.02)
-        assert hass.states.get("sensor.karabooth_live_queue_state").state == "stopped"
+        assert hass.states.get(room_id).state == "stopped"
 
         await hass.services.async_call(
             "switch",
             "turn_on",
-            {"entity_id": "switch.karabooth_live_queue"},
+            {"entity_id": switch_id},
             blocking=True,
         )
         assert booth.actions == [{"action": "start"}]
         await hass.services.async_call(
             "switch",
             "turn_off",
-            {"entity_id": "switch.karabooth_live_queue"},
+            {"entity_id": switch_id},
             blocking=True,
         )
         assert booth.actions == [{"action": "start"}, {"action": "stop"}]
